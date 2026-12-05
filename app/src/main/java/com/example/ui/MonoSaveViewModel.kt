@@ -1,23 +1,20 @@
 package com.example.ui
 
 import android.app.Application
-import android.graphics.Bitmap
-import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.MediaRepository
+import com.example.data.local.DownloadPreset
 import com.example.data.local.MonoDatabase
 import com.example.data.local.SettingsStore
 import com.example.data.local.UserSettings
 import com.example.data.model.MediaType
 import com.example.data.model.PlatformInfo
 import com.example.data.model.SavedMediaEntity
+import com.example.data.network.InspectedMediaInfo
 import com.example.data.network.LinkExtractorEngine
-import com.example.data.network.LinkResolutionResult
-import com.example.data.network.MediaCandidate
-import com.example.data.tools.ImageOutputFormat
-import com.example.data.tools.OfflineMediaEngine
-import com.example.data.tools.PdfPagePreset
+import com.example.data.network.StreamOption
+import com.example.data.tools.ThumbnailGenerator
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -40,9 +37,6 @@ enum class MainTab {
 enum class ToolRoute {
   NONE,
   URL_RESOLVER,
-  IMAGE_CONVERTER,
-  IMAGES_TO_PDF,
-  PDF_TO_IMAGES,
   DIAGNOSTICS,
 }
 
@@ -56,9 +50,14 @@ enum class LibraryFilter(val label: String, val type: MediaType?) {
 
 sealed interface DownloadState {
   data object Idle : DownloadState
-  data class Resolving(val url: String) : DownloadState
-  data class ChoosingCandidate(val resolution: LinkResolutionResult) : DownloadState
-  data class Downloading(val title: String, val progress: Int) : DownloadState
+  data class Inspecting(val url: String) : DownloadState
+  data class ChoosingStream(val info: InspectedMediaInfo) : DownloadState
+  data class Downloading(
+    val title: String,
+    val progress: Int,
+    val statusText: String,
+    val processId: String,
+  ) : DownloadState
   data class Success(val item: SavedMediaEntity) : DownloadState
   data class Error(val message: String) : DownloadState
 }
@@ -66,52 +65,15 @@ sealed interface DownloadState {
 data class ResolverUiState(
   val inputUrl: String = "",
   val isLoading: Boolean = false,
-  val result: LinkResolutionResult? = null,
-  val error: String? = null,
-)
-
-data class ImageConverterUiState(
-  val selectedUri: Uri? = null,
-  val format: ImageOutputFormat = ImageOutputFormat.WEBP,
-  val quality: Int = 88,
-  val scalePercent: Int = 100,
-  val isProcessing: Boolean = false,
-  val savedItem: SavedMediaEntity? = null,
-  val error: String? = null,
-)
-
-data class ImagesToPdfUiState(
-  val selectedUris: List<Uri> = emptyList(),
-  val documentName: String = "MonoSave_Document",
-  val preset: PdfPagePreset = PdfPagePreset.A4,
-  val isProcessing: Boolean = false,
-  val savedItem: SavedMediaEntity? = null,
-  val error: String? = null,
-)
-
-data class PdfPagePreview(
-  val index: Int,
-  val bitmap: Bitmap?,
-  val selected: Boolean = true,
-)
-
-data class PdfToImagesUiState(
-  val selectedPdfUri: Uri? = null,
-  val pageCount: Int = 0,
-  val pages: List<PdfPagePreview> = emptyList(),
-  val format: ImageOutputFormat = ImageOutputFormat.PNG,
-  val quality: Int = 92,
-  val isLoadingPreview: Boolean = false,
-  val isProcessing: Boolean = false,
-  val savedItems: List<SavedMediaEntity> = emptyList(),
+  val info: InspectedMediaInfo? = null,
   val error: String? = null,
 )
 
 data class DiagnosticsUiState(
   val isRunning: Boolean = false,
   val networkOk: Boolean? = null,
-  val networkMessage: String = "Tap Run Check to test connectivity",
-  val customServerConfigured: Boolean = false,
+  val networkMessage: String = "Tap Run Check to test online connectivity",
+  val customEndpointConfigured: Boolean = false,
   val storageUsedBytes: Long = 0L,
   val totalSavesCount: Int = 0,
 )
@@ -123,7 +85,7 @@ class MonoSaveViewModel(application: Application) : AndroidViewModel(application
       dao = MonoDatabase.getInstance(application).savedMediaDao(),
       settingsStore = SettingsStore(application),
       linkEngine = LinkExtractorEngine(),
-      offlineEngine = OfflineMediaEngine(application),
+      thumbnailGenerator = ThumbnailGenerator(),
     )
 
   val userSettings: StateFlow<UserSettings> =
@@ -221,15 +183,6 @@ class MonoSaveViewModel(application: Application) : AndroidViewModel(application
   private val _resolverState = MutableStateFlow(ResolverUiState())
   val resolverState: StateFlow<ResolverUiState> = _resolverState.asStateFlow()
 
-  private val _imageConverterState = MutableStateFlow(ImageConverterUiState())
-  val imageConverterState: StateFlow<ImageConverterUiState> = _imageConverterState.asStateFlow()
-
-  private val _imagesToPdfState = MutableStateFlow(ImagesToPdfUiState())
-  val imagesToPdfState: StateFlow<ImagesToPdfUiState> = _imagesToPdfState.asStateFlow()
-
-  private val _pdfToImagesState = MutableStateFlow(PdfToImagesUiState())
-  val pdfToImagesState: StateFlow<PdfToImagesUiState> = _pdfToImagesState.asStateFlow()
-
   private val _diagnosticsState = MutableStateFlow(DiagnosticsUiState())
   val diagnosticsState: StateFlow<DiagnosticsUiState> = _diagnosticsState.asStateFlow()
 
@@ -272,63 +225,67 @@ class MonoSaveViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
-  fun startDownloadFromInput() {
+  fun startDownloadFromInput(presetOverride: DownloadPreset? = null) {
     val raw = _linkInput.value.trim()
     if (raw.isBlank()) {
       _downloadState.value = DownloadState.Error("Paste or type a link first.")
       return
     }
-    resolveAndDownload(raw)
-  }
-
-  fun resolveAndDownload(rawUrl: String) {
-    viewModelScope.launch {
-      _downloadState.value = DownloadState.Resolving(rawUrl)
-      runCatching {
-        repository.resolveLink(rawUrl, userSettings.value.customServerUrl)
-      }.onSuccess { resolution ->
-        when {
-          resolution.candidates.isEmpty() -> {
-            _downloadState.value =
-              DownloadState.Error(
-                resolution.note ?: "No downloadable media found on that page."
-              )
-          }
-          resolution.candidates.size == 1 -> {
-            executeCandidateDownload(
-              candidate = resolution.candidates.first(),
-              title = resolution.title,
-              platform = resolution.platform,
-              sourceUrl = resolution.finalUrl,
-            )
-          }
-          else -> {
-            _downloadState.value = DownloadState.ChoosingCandidate(resolution)
-          }
-        }
-      }.onFailure { err ->
-        _downloadState.value =
-          DownloadState.Error(err.message ?: "Failed to inspect link.")
-      }
+    if (presetOverride == null && userSettings.value.askFormatBeforeDownload) {
+      inspectAndChooseStream(raw)
+    } else {
+      executeDownload(raw, presetOverride ?: userSettings.value.defaultPreset)
     }
   }
 
-  fun executeCandidateDownload(
-    candidate: MediaCandidate,
-    title: String,
-    platform: String,
-    sourceUrl: String,
-  ) {
+  fun inspectAndChooseStream(rawUrl: String) {
     viewModelScope.launch {
-      _downloadState.value = DownloadState.Downloading(title, 0)
+      _downloadState.value = DownloadState.Inspecting(rawUrl)
+      runCatching { repository.inspectLink(rawUrl) }
+        .onSuccess { info ->
+          if (info.streams.size <= 1) {
+            executeDownload(
+              rawUrl = info.resolvedUrl,
+              preset = userSettings.value.defaultPreset,
+              explicitStream = info.streams.firstOrNull(),
+            )
+          } else {
+            _downloadState.value = DownloadState.ChoosingStream(info)
+          }
+        }
+        .onFailure { err ->
+          _downloadState.value =
+            DownloadState.Error(err.message ?: "Failed to inspect link.")
+        }
+    }
+  }
+
+  fun executeDownload(
+    rawUrl: String,
+    preset: DownloadPreset,
+    explicitStream: StreamOption? = null,
+  ) {
+    val processId = "mono_${System.currentTimeMillis()}"
+    viewModelScope.launch {
+      _downloadState.value =
+        DownloadState.Downloading(
+          title = rawUrl,
+          progress = 0,
+          statusText = "Connecting to MonoSave…",
+          processId = processId,
+        )
       runCatching {
-        repository.downloadCandidate(
-          candidate = candidate,
-          title = title,
-          platform = platform,
-          sourceUrl = sourceUrl,
-          onProgress = { pct ->
-            _downloadState.value = DownloadState.Downloading(title, pct)
+        repository.downloadMedia(
+          rawUrl = rawUrl,
+          preset = preset,
+          processId = processId,
+          explicitStream = explicitStream,
+          onProgress = { pct, statusText ->
+            val current = _downloadState.value
+            if (current is DownloadState.Downloading && current.processId == processId) {
+              _downloadState.value =
+                current.copy(progress = pct, statusText = statusText)
+            }
           },
         )
       }.onSuccess { saved ->
@@ -336,9 +293,18 @@ class MonoSaveViewModel(application: Application) : AndroidViewModel(application
         _linkInput.value = ""
         emitMessage("Saved ${saved.fileName}")
       }.onFailure { err ->
-        _downloadState.value =
-          DownloadState.Error(err.message ?: "Download failed.")
+        val msg = err.message ?: "Download failed."
+        _downloadState.value = DownloadState.Error(msg)
       }
+    }
+  }
+
+  fun cancelActiveDownload() {
+    val current = _downloadState.value
+    if (current is DownloadState.Downloading) {
+      repository.cancelDownload(current.processId)
+      _downloadState.value = DownloadState.Idle
+      emitMessage("Download cancelled")
     }
   }
 
@@ -452,8 +418,12 @@ class MonoSaveViewModel(application: Application) : AndroidViewModel(application
     repository.linkEngine.extractUrlsFromText(text)
 
   // Settings mutations
-  fun saveCustomServerUrl(url: String) {
-    viewModelScope.launch { repository.updateCustomServerUrl(url) }
+  fun saveDefaultPreset(preset: DownloadPreset) {
+    viewModelScope.launch { repository.updateDefaultPreset(preset) }
+  }
+
+  fun toggleAskFormatBeforeDownload(enabled: Boolean) {
+    viewModelScope.launch { repository.updateAskFormatBeforeDownload(enabled) }
   }
 
   fun toggleMonochromeThumbnails(enabled: Boolean) {
@@ -464,232 +434,43 @@ class MonoSaveViewModel(application: Application) : AndroidViewModel(application
     viewModelScope.launch { repository.updateAutoCheckClipboard(enabled) }
   }
 
-  fun setDefaultImageFormat(format: String) {
-    viewModelScope.launch { repository.updateDefaultImageFormat(format) }
+  fun saveCustomEndpointUrl(url: String) {
+    viewModelScope.launch {
+      repository.updateCustomEndpointUrl(url)
+      emitMessage(if (url.isBlank()) "Remote endpoint cleared" else "Remote endpoint saved")
+    }
   }
 
-  fun setDefaultImageQuality(quality: Int) {
-    viewModelScope.launch { repository.updateDefaultImageQuality(quality) }
-  }
-
-  // URL Resolver Tool
+  // URL & Stream Inspector Tool
   fun updateResolverInput(url: String) {
     _resolverState.update { it.copy(inputUrl = url, error = null) }
   }
 
-  fun runUrlResolver() {
+  fun runUrlInspector() {
     val raw = _resolverState.value.inputUrl.trim()
     if (raw.isBlank()) {
-      _resolverState.update { it.copy(error = "Enter a URL or shortlink to resolve.") }
+      _resolverState.update { it.copy(error = "Enter a URL or shortlink to inspect.") }
       return
     }
     viewModelScope.launch {
       _resolverState.update { it.copy(isLoading = true, error = null) }
-      runCatching {
-        repository.resolveLink(raw, userSettings.value.customServerUrl)
-      }.onSuccess { result ->
-        _resolverState.update { it.copy(isLoading = false, result = result) }
-      }.onFailure { err ->
-        _resolverState.update {
-          it.copy(isLoading = false, error = err.message ?: "Resolution failed.")
+      runCatching { repository.inspectLink(raw) }
+        .onSuccess { info ->
+          _resolverState.update { it.copy(isLoading = false, info = info) }
         }
-      }
+        .onFailure { err ->
+          _resolverState.update {
+            it.copy(isLoading = false, error = err.message ?: "Inspection failed.")
+          }
+        }
     }
   }
 
-  fun sendResolvedUrlToHome(url: String) {
+  fun sendInspectedStreamToDownload(url: String, stream: StreamOption) {
     _linkInput.value = url
     _activeTool.value = ToolRoute.NONE
     _activeTab.value = MainTab.HOME
-    resolveAndDownload(url)
-  }
-
-  // Image Converter Tool
-  fun setImageConverterSource(uri: Uri?) {
-    val settings = userSettings.value
-    val fmt =
-      runCatching { ImageOutputFormat.valueOf(settings.defaultImageFormat) }
-        .getOrDefault(ImageOutputFormat.WEBP)
-    _imageConverterState.update {
-      it.copy(
-        selectedUri = uri,
-        format = fmt,
-        quality = settings.defaultImageQuality,
-        savedItem = null,
-        error = null,
-      )
-    }
-  }
-
-  fun updateImageConverterFormat(format: ImageOutputFormat) {
-    _imageConverterState.update { it.copy(format = format, savedItem = null) }
-  }
-
-  fun updateImageConverterQuality(quality: Int) {
-    _imageConverterState.update { it.copy(quality = quality, savedItem = null) }
-  }
-
-  fun updateImageConverterScale(scale: Int) {
-    _imageConverterState.update { it.copy(scalePercent = scale, savedItem = null) }
-  }
-
-  fun runImageConversion() {
-    val state = _imageConverterState.value
-    val uri = state.selectedUri ?: return
-    viewModelScope.launch {
-      _imageConverterState.update { it.copy(isProcessing = true, error = null) }
-      runCatching {
-        repository.convertImageAndSave(uri, state.format, state.quality, state.scalePercent)
-      }.onSuccess { saved ->
-        _imageConverterState.update { it.copy(isProcessing = false, savedItem = saved) }
-        emitMessage("Saved ${saved.fileName}")
-      }.onFailure { err ->
-        _imageConverterState.update {
-          it.copy(isProcessing = false, error = err.message ?: "Image conversion failed.")
-        }
-      }
-    }
-  }
-
-  // Images to PDF Tool
-  fun addImagesForPdf(uris: List<Uri>) {
-    if (uris.isEmpty()) return
-    _imagesToPdfState.update {
-      it.copy(
-        selectedUris = (it.selectedUris + uris).distinct(),
-        savedItem = null,
-        error = null,
-      )
-    }
-  }
-
-  fun removeImageForPdf(index: Int) {
-    _imagesToPdfState.update { state ->
-      val updated = state.selectedUris.toMutableList().apply {
-        if (index in indices) removeAt(index)
-      }
-      state.copy(selectedUris = updated, savedItem = null)
-    }
-  }
-
-  fun moveImageForPdf(from: Int, to: Int) {
-    _imagesToPdfState.update { state ->
-      val list = state.selectedUris.toMutableList()
-      if (from in list.indices && to in list.indices) {
-        val item = list.removeAt(from)
-        list.add(to, item)
-      }
-      state.copy(selectedUris = list, savedItem = null)
-    }
-  }
-
-  fun updatePdfDocumentName(name: String) {
-    _imagesToPdfState.update { it.copy(documentName = name) }
-  }
-
-  fun updatePdfPreset(preset: PdfPagePreset) {
-    _imagesToPdfState.update { it.copy(preset = preset) }
-  }
-
-  fun generatePdfFromImages() {
-    val state = _imagesToPdfState.value
-    if (state.selectedUris.isEmpty()) {
-      _imagesToPdfState.update { it.copy(error = "Pick one or more images first.") }
-      return
-    }
-    viewModelScope.launch {
-      _imagesToPdfState.update { it.copy(isProcessing = true, error = null) }
-      runCatching {
-        repository.convertImagesToPdfAndSave(state.selectedUris, state.preset, state.documentName)
-      }.onSuccess { saved ->
-        _imagesToPdfState.update { it.copy(isProcessing = false, savedItem = saved) }
-        emitMessage("Created ${saved.fileName}")
-      }.onFailure { err ->
-        _imagesToPdfState.update {
-          it.copy(isProcessing = false, error = err.message ?: "PDF creation failed.")
-        }
-      }
-    }
-  }
-
-  // PDF to Images Tool
-  fun loadPdfForExport(uri: Uri) {
-    viewModelScope.launch {
-      _pdfToImagesState.update {
-        it.copy(
-          selectedPdfUri = uri,
-          isLoadingPreview = true,
-          pages = emptyList(),
-          savedItems = emptyList(),
-          error = null,
-        )
-      }
-      runCatching {
-        val count = repository.offlineEngine.inspectPdfPageCount(uri)
-        val previews =
-          (0 until count).map { idx ->
-            PdfPagePreview(
-              index = idx,
-              bitmap =
-                if (idx < 24) repository.offlineEngine.renderPdfPreviewThumb(uri, idx) else null,
-              selected = true,
-            )
-          }
-        count to previews
-      }.onSuccess { (count, previews) ->
-        _pdfToImagesState.update {
-          it.copy(isLoadingPreview = false, pageCount = count, pages = previews)
-        }
-      }.onFailure { err ->
-        _pdfToImagesState.update {
-          it.copy(isLoadingPreview = false, error = err.message ?: "Unable to load PDF.")
-        }
-      }
-    }
-  }
-
-  fun togglePdfPageSelected(index: Int) {
-    _pdfToImagesState.update { state ->
-      state.copy(
-        pages =
-          state.pages.map { page ->
-            if (page.index == index) page.copy(selected = !page.selected) else page
-          }
-      )
-    }
-  }
-
-  fun selectAllPdfPages(selected: Boolean) {
-    _pdfToImagesState.update { state ->
-      state.copy(pages = state.pages.map { it.copy(selected = selected) })
-    }
-  }
-
-  fun updatePdfToImagesFormat(format: ImageOutputFormat) {
-    _pdfToImagesState.update { it.copy(format = format) }
-  }
-
-  fun exportSelectedPdfPages() {
-    val state = _pdfToImagesState.value
-    val uri = state.selectedPdfUri ?: return
-    val indices = state.pages.filter { it.selected }.map { it.index }
-    if (indices.isEmpty()) {
-      _pdfToImagesState.update { it.copy(error = "Select at least one page.") }
-      return
-    }
-    viewModelScope.launch {
-      _pdfToImagesState.update { it.copy(isProcessing = true, error = null) }
-      runCatching {
-        repository.exportPdfToImagesAndSave(uri, indices, state.format, state.quality)
-      }.onSuccess { saved ->
-        _pdfToImagesState.update { it.copy(isProcessing = false, savedItems = saved) }
-        emitMessage("Exported ${saved.size} page images")
-      }.onFailure { err ->
-        _pdfToImagesState.update {
-          it.copy(isProcessing = false, error = err.message ?: "PDF export failed.")
-        }
-      }
-    }
+    executeDownload(url, DownloadPreset.BEST_MP4, explicitStream = stream)
   }
 
   // Diagnostics
@@ -703,7 +484,7 @@ class MonoSaveViewModel(application: Application) : AndroidViewModel(application
           isRunning = false,
           networkOk = ok,
           networkMessage = netMsg,
-          customServerConfigured = userSettings.value.customServerUrl.isNotBlank(),
+          customEndpointConfigured = userSettings.value.customEndpointUrl.isNotBlank(),
           storageUsedBytes = bytes,
           totalSavesCount = allSaves.value.size,
         )
@@ -734,6 +515,15 @@ class MonoSaveViewModel(application: Application) : AndroidViewModel(application
         bytes >= kb -> String.format(java.util.Locale.US, "%.0f KB", bytes / kb)
         else -> "$bytes B"
       }
+    }
+
+    fun formatDurationSeconds(seconds: Int): String {
+      if (seconds <= 0) return "--:--"
+      val h = seconds / 3600
+      val m = (seconds % 3600) / 60
+      val s = seconds % 60
+      return if (h > 0) String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, s)
+      else String.format(java.util.Locale.US, "%d:%02d", m, s)
     }
   }
 }

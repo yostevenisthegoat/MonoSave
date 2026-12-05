@@ -2,34 +2,33 @@
 
 **Save. Organize. Access later.**
 
-A privacy-first, strictly local Android media saver, public link resolver, and offline file utility suite styled in a high-contrast OLED monochrome interface.
+A fast, clean Android video, audio, and media downloader with built-in stream inspection and local organization, styled in a high-contrast OLED monochrome interface.
 
 ---
 
 ## 📖 About The App
 
-**MonoSave** (installed as **Mono** on your home screen) brings together direct link downloading, shortlink unwrapping, and native offline image & PDF utilities inside a single distraction-free Android workspace—with **zero accounts**, **zero ads**, and **zero tracking**.
+**MonoSave** (installed as **Mono** on your home screen) connects directly to live online extraction resolvers so you can save videos, audio tracks, photos, and files from your favorite platforms into a clean, distraction-free Android library—with **zero accounts**, **zero ads**, and **zero tracking**.
 
-All saved videos, audio tracks, images, and PDFs remain stored locally on your device, with instant previews, favorites pinning, batch management, and one-tap export to your device's Gallery or Downloads folder.
+All saved videos, audio tracks, and images remain accessible on your device with built-in playback, favorites pinning, batch management, and one-tap export to your device's Gallery or Downloads folder.
 
 ---
 
 ## ✨ Core Features
 
 - **OLED Monochrome Experience**: Pure black `#000000` canvas, matte charcoal cards, crisp geometric typography (`Plus Jakarta Sans` & `Inter`), and optional grayscale preview thumbnails.
-- **Public Link Parsing & Custom Server Support**:
-  - Downloads direct media links (`.mp4`, `.webm`, `.mov`, `.mp3`, `.m4a`, `.wav`, `.png`, `.jpg`, `.webp`, `.pdf`), public Reddit media, and OpenGraph/oEmbed streams.
-  - Supports an optional self-hosted Cobalt-compatible **Custom Server URL** in **Settings** for protected social platform streams.
+- **Online Multi-Platform Extraction**:
+  - Resolves and downloads watermark-free TikTok videos & slides, YouTube HD MP4 & audio streams, X/Twitter videos & photos, Reddit videos & galleries, Vimeo MP4s, Bilibili streams, SoundCloud tracks, Spotify previews, Instagram/Threads/Facebook/Pinterest media, and direct media links.
+  - Supports **Best Quality (MP4)**, **1080p HD**, **720p**, and **Audio Only (M4A / MP3)** quality presets, plus an optional per-link stream picker and an optional custom remote extractor endpoint in **Settings**.
   - Registers as an Android **Share Target** (`ACTION_SEND`) so you can share links directly from other apps into MonoSave.
-- **16+ Supported Platform Profiles**: Official monochrome brand tiles and URL templates for **TikTok, YouTube, Instagram, X, Spotify, SoundCloud, Reddit, Facebook, Pinterest, Vimeo, Twitch, Weibo, Bilibili, Threads, Tumblr**, and **Direct Media / Shortlinks**.
-- **Built-In Offline Utility Suite**:
-  - **Shortlink & Media URL Resolver**: Traces multi-hop HTTP redirects, decodes Base64/wrapped destination query targets, and lists discovered media streams.
-  - **Image Converter & Resizer**: Converts between **WebP, JPG, and PNG** with adjustable quality and resolution scaling using the zero-permission Android Photo Picker.
-  - **Images to PDF**: Combines multiple photos into **A4 Portrait** or **Fit-to-Image** PDFs with page reordering.
-  - **PDF to Images**: Renders PDF pages natively and exports selected pages as crisp **PNG, JPG, or WebP** files.
+- **16+ Supported Platform Profiles**: Official monochrome brand icons and quick URL templates for **TikTok, YouTube, Instagram, X, Spotify, SoundCloud, Reddit, Facebook, Pinterest, Vimeo, Twitch, Weibo, Bilibili, Threads, Tumblr**, and **Direct Media / Shortlinks**.
+- **Link & Stream Tools**:
+  - **Extract Audio**: Quickly save the audio stream from supported video or music URLs.
+  - **URL & Stream Inspector**: Traces HTTP redirects, unwraps embedded links, inspects metadata, and lists every discovered video/audio/photo stream.
+  - **Link & Snippet Scanner**: Extracts clean URLs from pasted messages or text blocks.
+  - **Diagnostics**: Verifies online connectivity, remote endpoint configuration, and local cache usage.
 - **Library, Favorites & In-App Previewer**:
-  - Strictly local **Room** database and **DataStore** preferences.
-  - Filter by **All, Video, Audio, Images, or PDFs**, multi-select batch Favorite/Delete, search across titles & platforms, and preview images, videos, audio tracks, or multi-page PDFs right inside the app.
+  - Filter by **All, Video, Audio, Images, or PDFs**, multi-select batch Favorite/Delete, search across titles & platforms, and play videos or audio tracks right inside the app.
 
 ---
 
@@ -50,8 +49,8 @@ All saved videos, audio tracks, images, and PDFs remain stored locally on your d
 - **Minimum Android Version**: Android 7.0 (API 24)
 - **Target Android SDK**: Android 16 (API 36)
 - **Language & UI**: Kotlin, Jetpack Compose, Material Design 3, Edge-to-Edge WindowInsets
-- **Local Persistence**: Room (`KSP`), Preferences DataStore, Android `MediaStore` & `FileProvider`
-- **Networking & Media**: OkHttp, Coil, native Android `Bitmap` / `PdfDocument` / `PdfRenderer` / `MediaMetadataRetriever`
+- **Storage & Sharing**: Room (`KSP`), Preferences DataStore, Android `MediaStore` & `FileProvider`
+- **Networking & Media**: OkHttp, Coil, Android `MediaExtractor` / `MediaMuxer`, `MediaMetadataRetriever`, `VideoView` / `MediaPlayer`
 - **Build Toolchain**: Android Gradle Plugin `9.1.1`, Gradle `9.3.1`, Temurin JDK `17`
 
 ---

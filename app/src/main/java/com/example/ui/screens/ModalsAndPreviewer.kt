@@ -62,6 +62,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,14 +77,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.Audiotrack
 import coil.compose.rememberAsyncImagePainter
+import com.example.data.local.DownloadPreset
 import com.example.data.local.UserSettings
 import com.example.data.model.MediaType
 import com.example.data.model.PlatformInfo
 import com.example.data.model.SavedMediaEntity
 import com.example.data.model.SupportedPlatformsCatalog
-import com.example.data.network.LinkResolutionResult
-import com.example.data.network.MediaCandidate
+import com.example.data.network.InspectedMediaInfo
+import com.example.data.network.StreamOption
 import com.example.ui.MonoSaveViewModel
 import com.example.ui.ToolRoute
 import com.example.ui.components.MonoSavedMediaRow
@@ -157,98 +162,164 @@ fun SearchModalSheet(
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsModalSheet(
   settings: UserSettings,
-  onSaveServerUrl: (String) -> Unit,
+  onSelectPreset: (DownloadPreset) -> Unit,
+  onToggleAskFormat: (Boolean) -> Unit,
   onToggleMonoThumbnails: (Boolean) -> Unit,
   onToggleAutoClipboard: (Boolean) -> Unit,
+  onSaveCustomEndpoint: (String) -> Unit,
   onOpenDiagnostics: () -> Unit,
   onDismiss: () -> Unit,
 ) {
-  var serverInput by remember(settings.customServerUrl) { mutableStateOf(settings.customServerUrl) }
+  var endpointInput by remember(settings.customEndpointUrl) { mutableStateOf(settings.customEndpointUrl) }
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
     containerColor = MonoCard,
     contentColor = MonoWhite,
   ) {
-    Column(
+    LazyColumn(
       modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      Text("MonoSave Settings", style = MaterialTheme.typography.titleLarge, color = MonoWhite)
+      item {
+        Text("MonoSave Settings", style = MaterialTheme.typography.titleLarge, color = MonoWhite)
+      }
 
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Custom Extractor Server URL (Optional)", style = MaterialTheme.typography.titleMedium, color = MonoWhite)
-        Text(
-          "Configure a self-hosted Cobalt-compatible or JSON stream endpoint for social platform downloads.",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MonoMuted,
-        )
-        OutlinedTextField(
-          value = serverInput,
-          onValueChange = { serverInput = it },
-          placeholder = { Text("https://your-extractor.example/api/json") },
-          singleLine = true,
-          colors = monoTextFieldColors(),
-          modifier = Modifier.fillMaxWidth().testTag("settings_server_url_input"),
-        )
-        Button(
-          onClick = { onSaveServerUrl(serverInput) },
-          colors = ButtonDefaults.buttonColors(containerColor = MonoWhite, contentColor = MonoBlack),
-          shape = RoundedCornerShape(18.dp),
-          modifier = Modifier.align(Alignment.End),
+      item {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Default Download Quality", style = MaterialTheme.typography.titleMedium, color = MonoWhite)
+          Text(
+            "Choose the default video or audio quality MonoSave selects.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MonoMuted,
+          )
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            DownloadPreset.entries.forEach { preset ->
+              val selected = preset == settings.defaultPreset
+              Surface(
+                modifier =
+                  Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onSelectPreset(preset) }
+                    .testTag("preset_${preset.name.lowercase()}"),
+                shape = RoundedCornerShape(16.dp),
+                color = if (selected) MonoWhite else MonoCardElevated,
+                border = BorderStroke(1.dp, if (selected) MonoWhite else MonoBorder),
+              ) {
+                Text(
+                  text = preset.shortLabel,
+                  style = MaterialTheme.typography.labelLarge,
+                  color = if (selected) MonoBlack else MonoWhite,
+                  modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                )
+              }
+            }
+          }
+        }
+      }
+
+      item {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
         ) {
-          Text("Save Server URL")
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Ask Format Before Download", style = MaterialTheme.typography.titleMedium, color = MonoWhite)
+            Text("Inspect streams and choose quality per link", style = MaterialTheme.typography.bodyMedium, color = MonoMuted)
+          }
+          Switch(
+            checked = settings.askFormatBeforeDownload,
+            onCheckedChange = onToggleAskFormat,
+            colors = SwitchDefaults.colors(checkedThumbColor = MonoBlack, checkedTrackColor = MonoWhite),
+          )
         }
       }
 
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text("Monochrome Thumbnails", style = MaterialTheme.typography.titleMedium, color = MonoWhite)
-          Text("Render saved item previews in grayscale", style = MaterialTheme.typography.bodyMedium, color = MonoMuted)
+      item {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Monochrome Thumbnails", style = MaterialTheme.typography.titleMedium, color = MonoWhite)
+            Text("Render saved item previews in grayscale", style = MaterialTheme.typography.bodyMedium, color = MonoMuted)
+          }
+          Switch(
+            checked = settings.monochromeThumbnails,
+            onCheckedChange = onToggleMonoThumbnails,
+            colors = SwitchDefaults.colors(checkedThumbColor = MonoBlack, checkedTrackColor = MonoWhite),
+          )
         }
-        Switch(
-          checked = settings.monochromeThumbnails,
-          onCheckedChange = onToggleMonoThumbnails,
-          colors = SwitchDefaults.colors(checkedThumbColor = MonoBlack, checkedTrackColor = MonoWhite),
-        )
       }
 
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text("Auto-Detect Clipboard URL", style = MaterialTheme.typography.titleMedium, color = MonoWhite)
-          Text("Prompt or pre-fill links copied before opening", style = MaterialTheme.typography.bodyMedium, color = MonoMuted)
+      item {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Auto-Detect Clipboard URL", style = MaterialTheme.typography.titleMedium, color = MonoWhite)
+            Text("Pre-fill links copied before opening", style = MaterialTheme.typography.bodyMedium, color = MonoMuted)
+          }
+          Switch(
+            checked = settings.autoCheckClipboard,
+            onCheckedChange = onToggleAutoClipboard,
+            colors = SwitchDefaults.colors(checkedThumbColor = MonoBlack, checkedTrackColor = MonoWhite),
+          )
         }
-        Switch(
-          checked = settings.autoCheckClipboard,
-          onCheckedChange = onToggleAutoClipboard,
-          colors = SwitchDefaults.colors(checkedThumbColor = MonoBlack, checkedTrackColor = MonoWhite),
-        )
       }
 
-      OutlinedButton(
-        onClick = {
-          onDismiss()
-          onOpenDiagnostics()
-        },
-        border = BorderStroke(1.dp, MonoBorder),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Text("Open System Diagnostics", color = MonoWhite)
+      item {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Custom Remote Endpoint (Optional)", style = MaterialTheme.typography.titleMedium, color = MonoWhite)
+          Text(
+            "Optionally override MonoSave cloud extractors with your own remote JSON endpoint.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MonoMuted,
+          )
+          OutlinedTextField(
+            value = endpointInput,
+            onValueChange = { endpointInput = it },
+            placeholder = { Text("https://api.example.com/extract") },
+            singleLine = true,
+            colors = monoTextFieldColors(),
+            modifier = Modifier.fillMaxWidth().testTag("settings_endpoint_input"),
+          )
+          Button(
+            onClick = { onSaveCustomEndpoint(endpointInput) },
+            colors = ButtonDefaults.buttonColors(containerColor = MonoWhite, contentColor = MonoBlack),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.align(Alignment.End),
+          ) {
+            Text("Save Endpoint")
+          }
+        }
       }
-      Spacer(modifier = Modifier.height(12.dp))
+
+      item {
+        OutlinedButton(
+          onClick = {
+            onDismiss()
+            onOpenDiagnostics()
+          },
+          border = BorderStroke(1.dp, MonoBorder),
+          shape = RoundedCornerShape(18.dp),
+          modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) {
+          Text("Open Connection Diagnostics", color = MonoWhite)
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+      }
     }
   }
 }
@@ -298,6 +369,7 @@ fun AllQuickActionsSheet(
   onPasteLink: () -> Unit,
   onTypeLink: () -> Unit,
   onScan: () -> Unit,
+  onExtractAudio: () -> Unit,
   onOpenTool: (ToolRoute) -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -313,11 +385,10 @@ fun AllQuickActionsSheet(
       Text("All Quick Actions", style = MaterialTheme.typography.titleLarge, color = MonoWhite)
       QuickSheetRow("Paste Link", "Read URL directly from system clipboard") { onDismiss(); onPasteLink() }
       QuickSheetRow("Type Link", "Enter or edit a link manually") { onDismiss(); onTypeLink() }
+      QuickSheetRow("Extract Audio", "Save audio track directly from supported links") { onDismiss(); onExtractAudio() }
       QuickSheetRow("Scan Text / Snippet", "Extract links from pasted text or messages") { onDismiss(); onScan() }
-      QuickSheetRow("Shortlink & Media Resolver", "Trace redirects and unwrap base64 targets") { onDismiss(); onOpenTool(ToolRoute.URL_RESOLVER) }
-      QuickSheetRow("Image Converter & Resizer", "Convert WebP, JPG & PNG offline") { onDismiss(); onOpenTool(ToolRoute.IMAGE_CONVERTER) }
-      QuickSheetRow("Images to PDF", "Combine photos into a PDF document") { onDismiss(); onOpenTool(ToolRoute.IMAGES_TO_PDF) }
-      QuickSheetRow("PDF to Images", "Export PDF pages to crisp images") { onDismiss(); onOpenTool(ToolRoute.PDF_TO_IMAGES) }
+      QuickSheetRow("URL & Stream Inspector", "Inspect metadata and choose stream quality") { onDismiss(); onOpenTool(ToolRoute.URL_RESOLVER) }
+      QuickSheetRow("Diagnostics", "Check online connectivity & storage usage") { onDismiss(); onOpenTool(ToolRoute.DIAGNOSTICS) }
       Spacer(modifier = Modifier.height(10.dp))
     }
   }
@@ -425,6 +496,11 @@ fun ScanExtractorSheet(
   onDismiss: () -> Unit,
 ) {
   var rawText by remember { mutableStateOf(initialSnippet) }
+  LaunchedEffect(initialSnippet) {
+    if (rawText.isBlank() && initialSnippet.isNotBlank()) {
+      rawText = initialSnippet
+    }
+  }
   val detected = remember(rawText) { extractUrls(rawText) }
 
   ModalBottomSheet(
@@ -492,25 +568,88 @@ fun ScanExtractorSheet(
 }
 
 @Composable
-fun CandidatePickerDialog(
-  resolution: LinkResolutionResult,
-  onSelectCandidate: (MediaCandidate) -> Unit,
+fun ExtractAudioDialog(
+  initialUrl: String,
+  onConfirm: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var text by remember { mutableStateOf(initialUrl) }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = MonoCard,
+    title = {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.Audiotrack, contentDescription = null, tint = MonoWhite, modifier = Modifier.size(22.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("Extract Audio", color = MonoWhite)
+      }
+    },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+          "Paste any supported video or music link to save the audio stream.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MonoMuted,
+        )
+        OutlinedTextField(
+          value = text,
+          onValueChange = { text = it },
+          label = { Text("Video or audio URL") },
+          placeholder = { Text("https://...") },
+          singleLine = true,
+          colors = monoTextFieldColors(),
+          modifier = Modifier.fillMaxWidth().testTag("extract_audio_url_input"),
+        )
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          onConfirm(text)
+          onDismiss()
+        },
+        enabled = text.isNotBlank(),
+        colors = ButtonDefaults.buttonColors(containerColor = MonoWhite, contentColor = MonoBlack),
+        modifier = Modifier.testTag("extract_audio_confirm_button"),
+      ) {
+        Text("Save Audio")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cancel", color = MonoMuted) }
+    },
+  )
+}
+
+@Composable
+fun FormatStreamDialog(
+  info: InspectedMediaInfo,
+  onSelectStream: (StreamOption) -> Unit,
   onDismiss: () -> Unit,
 ) {
   AlertDialog(
     onDismissRequest = onDismiss,
     containerColor = MonoCard,
-    title = { Text("Choose Stream (${resolution.platform})", color = MonoWhite) },
+    title = { Text("Choose Stream (${info.platform})", color = MonoWhite) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(resolution.title, style = MaterialTheme.typography.bodyMedium, color = MonoMuted, maxLines = 2)
-        resolution.candidates.forEach { candidate ->
+        Text(info.title, style = MaterialTheme.typography.bodyMedium, color = MonoOffWhite, maxLines = 2)
+        val metaLine =
+          listOfNotNull(
+            info.uploader?.takeIf { it.isNotBlank() },
+            info.durationSeconds.takeIf { it > 0 }?.let { MonoSaveViewModel.formatDurationSeconds(it) },
+          ).joinToString(" • ")
+        if (metaLine.isNotEmpty()) {
+          Text(metaLine, style = MaterialTheme.typography.bodyMedium, color = MonoMuted)
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        info.streams.forEach { stream ->
           Surface(
             modifier =
               Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .clickable { onSelectCandidate(candidate) },
+                .clickable { onSelectStream(stream) },
             shape = RoundedCornerShape(14.dp),
             color = MonoCardElevated,
           ) {
@@ -520,10 +659,10 @@ fun CandidatePickerDialog(
               horizontalArrangement = Arrangement.SpaceBetween,
             ) {
               Column(modifier = Modifier.weight(1f)) {
-                Text(candidate.label, style = MaterialTheme.typography.titleMedium, color = MonoWhite)
-                Text(candidate.mimeType, style = MaterialTheme.typography.bodyMedium, color = MonoMuted)
+                Text(stream.label, style = MaterialTheme.typography.titleMedium, color = MonoWhite)
+                Text(stream.mimeType, style = MaterialTheme.typography.bodyMedium, color = MonoMuted)
               }
-              Icon(Icons.Rounded.Download, contentDescription = "Download", tint = MonoWhite)
+              Icon(Icons.Rounded.Download, contentDescription = "Download ${stream.label}", tint = MonoWhite)
             }
           }
         }
@@ -599,14 +738,23 @@ fun MediaPreviewDialog(
               .background(MonoCard),
           contentAlignment = Alignment.Center,
         ) {
-          val localFile = File(item.localFilePath)
-          if (!localFile.exists()) {
+          val fileCheck by
+            produceState(initialValue = false to (null as File?), item.localFilePath) {
+              value =
+                withContext(Dispatchers.IO) {
+                  true to File(item.localFilePath).takeIf { it.exists() }
+                }
+            }
+          val (checked, readyFile) = fileCheck
+          if (!checked) {
+            Text("Loading media…", color = MonoMuted)
+          } else if (readyFile == null) {
             Text("Local file missing.", color = MonoMuted)
           } else {
             when (item.resolvedMediaType()) {
               MediaType.IMAGE -> {
                 Image(
-                  painter = rememberAsyncImagePainter(localFile),
+                  painter = rememberAsyncImagePainter(readyFile),
                   contentDescription = item.fileName,
                   contentScale = ContentScale.Fit,
                   modifier = Modifier.fillMaxSize().padding(8.dp),
@@ -616,7 +764,8 @@ fun MediaPreviewDialog(
                 AndroidView(
                   factory = { ctx ->
                     VideoView(ctx).apply {
-                      setVideoPath(localFile.absolutePath)
+                      setZOrderMediaOverlay(true)
+                      setVideoPath(readyFile.absolutePath)
                       val controller = MediaController(ctx)
                       controller.setAnchorView(this)
                       setMediaController(controller)
@@ -626,14 +775,15 @@ fun MediaPreviewDialog(
                       }
                     }
                   },
+                  onRelease = { view -> view.stopPlayback() },
                   modifier = Modifier.fillMaxSize(),
                 )
               }
               MediaType.AUDIO -> {
-                AudioPlayerPanel(file = localFile, title = item.title)
+                AudioPlayerPanel(file = readyFile, title = item.title)
               }
               MediaType.PDF -> {
-                PdfInlineViewer(file = localFile)
+                PdfInlineViewer(file = readyFile)
               }
             }
           }
@@ -676,13 +826,19 @@ private fun AudioPlayerPanel(file: File, title: String) {
   val player = remember(file.absolutePath) { MediaPlayer() }
 
   DisposableEffect(file.absolutePath) {
+    var released = false
     runCatching {
       player.setDataSource(file.absolutePath)
-      player.prepare()
-      duration = player.duration.coerceAtLeast(1)
+      player.setOnPreparedListener { mp ->
+        if (!released) {
+          duration = mp.duration.coerceAtLeast(1)
+        }
+      }
       player.setOnCompletionListener { isPlaying = false }
+      player.prepareAsync()
     }
     onDispose {
+      released = true
       runCatching {
         if (player.isPlaying) player.stop()
         player.release()

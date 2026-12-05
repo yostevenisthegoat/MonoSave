@@ -20,7 +20,7 @@
     <string name="cd_play_media">Open or play media</string>
     <string name="cd_more_options">More options</string>
     <string name="empty_recent_title">No saves yet</string>
-    <string name="empty_recent_subtitle">Paste a link above or use offline tools in More to build your local library.</string>
+    <string name="empty_recent_subtitle">Paste or share a video, audio, or media link above to save it to your local library.</string>
     <string name="empty_favorites_title">No favorites yet</string>
     <string name="empty_favorites_subtitle">Star any saved video, audio, image, or PDF to pin it here for quick access.</string>
 </resources>

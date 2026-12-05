@@ -1,62 +1,78 @@
 package com.example.data.network
 
 import android.util.Base64
+import com.example.data.local.DownloadPreset
 import com.example.data.model.MediaType
 import com.example.data.model.SupportedPlatformsCatalog
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URI
 import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
-import org.json.JSONObject
 
-data class MediaCandidate(
-  val url: String,
+data class StreamOption(
+  val id: String,
   val label: String,
+  val url: String,
+  val audioUrl: String? = null,
   val mediaType: MediaType,
   val mimeType: String,
+  val height: Int = 0,
+  val referer: String? = null,
+  val userAgent: String? = null,
 )
 
-data class LinkResolutionResult(
+data class InspectedMediaInfo(
   val originalUrl: String,
-  val finalUrl: String,
+  val resolvedUrl: String,
   val redirectChain: List<String>,
   val decodedTargets: List<String>,
   val platform: String,
   val title: String,
-  val candidates: List<MediaCandidate>,
-  val customServerUsed: Boolean = false,
-  val note: String? = null,
+  val uploader: String?,
+  val durationSeconds: Int,
+  val thumbnailUrl: String?,
+  val streams: List<StreamOption>,
 )
 
-data class DownloadFileResult(
+data class EngineDownloadResult(
   val file: File,
-  val bytesWritten: Long,
+  val title: String,
+  val platform: String,
+  val mediaType: MediaType,
   val mimeType: String,
+  val bytesWritten: Long,
 )
 
 class LinkExtractorEngine {
-  private val client: OkHttpClient =
+  private val client: OkHttpClient by lazy {
     OkHttpClient.Builder()
       .connectTimeout(15, TimeUnit.SECONDS)
-      .readTimeout(45, TimeUnit.SECONDS)
+      .readTimeout(60, TimeUnit.SECONDS)
       .writeTimeout(30, TimeUnit.SECONDS)
       .followRedirects(true)
       .followSslRedirects(true)
       .build()
+  }
 
-  private val noRedirectClient: OkHttpClient =
+  private val noRedirectClient: OkHttpClient by lazy {
     client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+  }
 
   private val userAgent =
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+  private val platformExtractors: PlatformExtractors by lazy {
+    PlatformExtractors(client, userAgent)
+  }
+  private val activeCalls = ConcurrentHashMap<String, Call>()
+  private val cancelledIds = ConcurrentHashMap.newKeySet<String>()
 
   fun normalizeUrl(raw: String): String {
     val trimmed = raw.trim()
@@ -90,172 +106,256 @@ class LinkExtractorEngine {
     }
   }
 
-  suspend fun resolveLink(rawUrl: String, customServerUrl: String): LinkResolutionResult =
+  suspend fun inspectLink(
+    rawUrl: String,
+    customEndpointUrl: String = "",
+    preferAudio: Boolean = false,
+  ): InspectedMediaInfo =
     withContext(Dispatchers.IO) {
       val normalized = normalizeUrl(rawUrl)
       require(normalized.isNotBlank()) { "Please enter a valid link." }
 
       val decodedTargets = extractEmbeddedOrBase64Targets(normalized)
       val traceStart = decodedTargets.firstOrNull() ?: normalized
-
-      val redirectChain = mutableListOf(traceStart)
-      var currentUrl = traceStart
-      for (hop in 0 until 8) {
-        val hopReq =
-          Request.Builder().url(currentUrl).header("User-Agent", userAgent).get().build()
-        val nextLocation =
-          runCatching {
-            noRedirectClient.newCall(hopReq).execute().use { resp ->
-              if (resp.code in 300..399) {
-                val loc = resp.header("Location")
-                if (!loc.isNullOrBlank()) resolveRelativeUrl(currentUrl, loc) else null
-              } else {
-                null
-              }
-            }
-          }.getOrNull()
-
-        if (nextLocation != null && nextLocation !in redirectChain) {
-          redirectChain.add(nextLocation)
-          currentUrl = nextLocation
+      val initialPlatform = detectPlatform(traceStart)
+      val redirectChain =
+        if (initialPlatform == "YouTube") {
+          listOf(traceStart)
         } else {
-          break
+          traceRedirects(traceStart)
         }
-      }
+      val finalUrl = redirectChain.lastOrNull() ?: traceStart
+      val platform = detectPlatform(finalUrl)
 
-      val platform = detectPlatform(currentUrl)
-      val candidates = mutableListOf<MediaCandidate>()
-      var title = suggestTitleFromUrl(currentUrl, platform)
-      var customServerUsed = false
-      var note: String? = null
-
-      // 1. Optional Custom Server URL (Cobalt-compatible / JSON extractor endpoint)
-      val cleanServer = customServerUrl.trim()
-      if (cleanServer.isNotEmpty()) {
-        val serverCandidates = queryCustomServer(cleanServer, currentUrl)
-        if (serverCandidates.isNotEmpty()) {
-          customServerUsed = true
-          candidates.addAll(serverCandidates)
-        }
-      }
-
-      // 2. Direct media URL check via HEAD/GET headers
-      val directCheck = inspectUrlContent(currentUrl)
-      if (directCheck.isDirectMedia) {
-        candidates.add(
-          MediaCandidate(
-            url = currentUrl,
-            label = "Direct ${directCheck.mediaType.label}",
-            mediaType = directCheck.mediaType,
-            mimeType = directCheck.mimeType,
-          )
-        )
-      } else {
-        // 3. Platform-specific public JSON / oEmbed + OpenGraph HTML extraction
-        if (platform == "Reddit") {
-          extractRedditPublicMedia(currentUrl)?.let { (redditTitle, redditCandidates) ->
-            if (redditTitle.isNotBlank()) title = redditTitle
-            candidates.addAll(redditCandidates)
-          }
-        }
-
-        fetchOEmbedMetadata(currentUrl, platform)?.let { (oembedTitle, thumbUrl) ->
-          if (oembedTitle.isNotBlank()) title = oembedTitle
-          if (!thumbUrl.isNullOrBlank()) {
-            candidates.add(
-              MediaCandidate(
-                url = thumbUrl,
-                label = "Cover Artwork (JPG)",
-                mediaType = MediaType.IMAGE,
-                mimeType = "image/jpeg",
+      // 1. Direct media file check (.mp4, .mp3, .png, .jpg, .pdf, etc.)
+      val directMime = checkDirectMediaMime(finalUrl)
+      if (directMime != null) {
+        val mt = mediaTypeFromMime(directMime, finalUrl)
+        val title = suggestTitleFromUrl(finalUrl, platform)
+        return@withContext InspectedMediaInfo(
+          originalUrl = normalized,
+          resolvedUrl = finalUrl,
+          redirectChain = redirectChain,
+          decodedTargets = decodedTargets,
+          platform = platform,
+          title = title,
+          uploader = null,
+          durationSeconds = 0,
+          thumbnailUrl = if (mt == MediaType.IMAGE) finalUrl else null,
+          streams =
+            listOf(
+              StreamOption(
+                id = "direct_file",
+                label = "Direct ${mt.label}",
+                url = finalUrl,
+                mediaType = mt,
+                mimeType = directMime,
+                height = if (mt == MediaType.VIDEO) 1080 else 0,
               )
-            )
-          }
-        }
-
-        // 4. HTML OpenGraph & media tag inspection
-        val html = directCheck.htmlBody
-        if (!html.isNullOrBlank()) {
-          extractTitleFromHtml(html)?.let { if (it.isNotBlank()) title = it }
-          extractMetaRefreshUrl(html, currentUrl)?.let { metaUrl ->
-            if (metaUrl !in redirectChain) redirectChain.add(metaUrl)
-          }
-          candidates.addAll(extractMediaFromHtml(html, currentUrl))
-        }
+            ),
+        )
       }
 
-      val distinctCandidates = candidates.distinctBy { it.url }
-      if (distinctCandidates.isEmpty()) {
-        note =
-          if (cleanServer.isEmpty()) {
-            "Public page metadata did not expose a direct media file. Configure a Custom Server URL in Settings for protected platform streams."
+      // 2. Optional user-configured remote extractor endpoint
+      val customPayload =
+        platformExtractors.extractCustomEndpoint(customEndpointUrl, finalUrl, preferAudio)
+
+      // 3. Dedicated online platform extractors
+      val payload =
+        customPayload
+          ?: when (platform) {
+            "TikTok" -> platformExtractors.extractTikTok(finalUrl)
+            "YouTube" -> platformExtractors.extractYouTube(finalUrl, preferAudio)
+            "Instagram" -> platformExtractors.extractInstagram(finalUrl)
+            "X" -> platformExtractors.extractXTwitter(finalUrl)
+            "Reddit" -> platformExtractors.extractReddit(finalUrl)
+            "Facebook" -> platformExtractors.extractFacebook(finalUrl)
+            "Pinterest" -> platformExtractors.extractPinterest(finalUrl)
+            "Vimeo" -> platformExtractors.extractVimeo(finalUrl)
+            "Twitch" -> platformExtractors.extractTwitch(finalUrl)
+            "Weibo" -> platformExtractors.extractWeibo(finalUrl)
+            "Bilibili" -> platformExtractors.extractBilibili(finalUrl)
+            "SoundCloud" -> platformExtractors.extractSoundCloud(finalUrl)
+            "Spotify" -> platformExtractors.extractSpotify(finalUrl)
+            "Threads" -> platformExtractors.extractThreads(finalUrl)
+            "Tumblr" -> platformExtractors.extractTumblr(finalUrl)
+            else -> platformExtractors.extractOpenGraphOrHtml(finalUrl, platform)
+          }
+          ?: if (platform != "YouTube") {
+            platformExtractors.extractOpenGraphOrHtml(finalUrl, platform)
           } else {
-            "No downloadable media stream was returned for this link."
+            null
           }
+
+      if (payload == null || payload.streams.isEmpty()) {
+        throw IllegalStateException(
+          if (platform == "YouTube") {
+            "Could not extract a playable stream for this YouTube video right now. Try again, switch to Audio Only, or set a Remote Endpoint in Settings."
+          } else {
+            "No downloadable stream found for this $platform link. Try another link or configure a Remote Endpoint in Settings."
+          }
+        )
       }
 
-      LinkResolutionResult(
+      InspectedMediaInfo(
         originalUrl = normalized,
-        finalUrl = currentUrl,
+        resolvedUrl = finalUrl,
         redirectChain = redirectChain,
         decodedTargets = decodedTargets,
         platform = platform,
-        title = title,
-        candidates = distinctCandidates,
-        customServerUsed = customServerUsed,
-        note = note,
+        title = payload.title,
+        uploader = payload.uploader,
+        durationSeconds = payload.durationSeconds,
+        thumbnailUrl = payload.thumbnailUrl,
+        streams = payload.streams,
       )
     }
 
-  suspend fun downloadToFile(
-    url: String,
-    destFile: File,
-    onProgress: (Int) -> Unit,
-  ): DownloadFileResult =
+  suspend fun downloadMedia(
+    rawUrl: String,
+    preset: DownloadPreset,
+    customEndpointUrl: String,
+    outputDir: File,
+    processId: String,
+    explicitStream: StreamOption? = null,
+    onProgress: (Int, String) -> Unit,
+  ): EngineDownloadResult =
     withContext(Dispatchers.IO) {
-      val request = Request.Builder().url(url).header("User-Agent", userAgent).get().build()
-      client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) {
-          throw IllegalStateException("Download failed with HTTP ${response.code}")
-        }
-        val body = response.body ?: throw IllegalStateException("Empty response body")
-        val contentType = response.header("Content-Type")?.substringBefore(';')?.trim().orEmpty()
-        val total = body.contentLength()
-        destFile.parentFile?.mkdirs()
+      cancelledIds.remove(processId)
+      outputDir.mkdirs()
 
-        var downloaded = 0L
-        var lastPercent = -1
-        body.byteStream().use { input ->
-          FileOutputStream(destFile).use { output ->
-            val buffer = ByteArray(16 * 1024)
-            while (true) {
-              val read = input.read(buffer)
-              if (read == -1) break
-              output.write(buffer, 0, read)
-              downloaded += read
-              if (total > 0) {
-                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                if (pct != lastPercent) {
-                  lastPercent = pct
-                  onProgress(pct)
-                }
-              }
-            }
-            output.flush()
+      onProgress(5, "Resolving media stream…")
+      val inspected =
+        if (explicitStream != null) {
+          val normalized = normalizeUrl(rawUrl)
+          val platform = detectPlatform(normalized)
+          InspectedMediaInfo(
+            originalUrl = normalized,
+            resolvedUrl = normalized,
+            redirectChain = listOf(normalized),
+            decodedTargets = emptyList(),
+            platform = platform,
+            title = suggestTitleFromUrl(normalized, platform),
+            uploader = null,
+            durationSeconds = 0,
+            thumbnailUrl = null,
+            streams = listOf(explicitStream),
+          )
+        } else {
+          inspectLink(rawUrl, customEndpointUrl, preferAudio = preset.isAudioOnly)
+        }
+
+      if (processId in cancelledIds) throw InterruptedException("Download cancelled")
+
+      val primary = explicitStream ?: pickStreamForPreset(inspected.streams, preset)
+      val candidates =
+        if (explicitStream != null) {
+          listOf(explicitStream)
+        } else {
+          buildList {
+            add(primary)
+            val sameType = inspected.streams.filter { it != primary && it.mediaType == primary.mediaType }
+            addAll(sameType)
           }
         }
-        onProgress(100)
-        if (downloaded == 0L) {
-          destFile.delete()
-          throw IllegalStateException("Downloaded file was empty")
+
+      var lastError: Throwable? = null
+      for (candidate in candidates) {
+        if (processId in cancelledIds) throw InterruptedException("Download cancelled")
+        val ext = extensionFor(candidate.mediaType, candidate.mimeType, candidate.url)
+        val stem = sanitizeFileStem(inspected.title)
+        val finalFile = File(outputDir, "${stem}_${System.currentTimeMillis()}.$ext")
+        val attempt =
+          runCatching {
+            downloadSingleCandidate(candidate, finalFile, outputDir, processId, onProgress)
+          }
+        if (attempt.isSuccess) {
+          onProgress(100, "Saved")
+          return@withContext EngineDownloadResult(
+            file = finalFile,
+            title = inspected.title,
+            platform = inspected.platform,
+            mediaType = candidate.mediaType,
+            mimeType = candidate.mimeType,
+            bytesWritten = finalFile.length(),
+          )
+        } else {
+          runCatching { finalFile.delete() }
+          val err = attempt.exceptionOrNull()
+          if (err is InterruptedException || processId in cancelledIds) throw err ?: InterruptedException("Download cancelled")
+          lastError = err
         }
-        DownloadFileResult(
-          file = destFile,
-          bytesWritten = downloaded,
-          mimeType = contentType.ifBlank { inferMimeFromUrl(url) },
-        )
+      }
+
+      throw (lastError ?: IllegalStateException("Download failed."))
+    }
+
+  private fun downloadSingleCandidate(
+    selected: StreamOption,
+    finalFile: File,
+    outputDir: File,
+    processId: String,
+    onProgress: (Int, String) -> Unit,
+  ) {
+    if (selected.audioUrl != null && selected.mediaType == MediaType.VIDEO) {
+      val tempVid = File(outputDir, ".tmp_v_${System.currentTimeMillis()}.mp4")
+      val tempAud = File(outputDir, ".tmp_a_${System.currentTimeMillis()}.m4a")
+      try {
+        onProgress(10, "Downloading video track…")
+        downloadUrlToFile(selected.url, tempVid, selected.referer, selected.userAgent, processId) { pct ->
+          onProgress(10 + (pct * 55 / 100), "Downloading video $pct%")
+        }
+        if (processId in cancelledIds) throw InterruptedException("Download cancelled")
+
+        onProgress(68, "Downloading audio track…")
+        downloadUrlToFile(selected.audioUrl, tempAud, selected.referer, selected.userAgent, processId) { pct ->
+          onProgress(68 + (pct * 22 / 100), "Downloading audio $pct%")
+        }
+        if (processId in cancelledIds) throw InterruptedException("Download cancelled")
+
+        onProgress(92, "Finalizing MP4…")
+        val muxed = MediaMuxerHelper.muxVideoAndAudio(tempVid, tempAud, finalFile)
+        if (!muxed) {
+          throw IllegalStateException("Could not combine video and audio tracks")
+        }
+      } finally {
+        runCatching { tempVid.delete() }
+        runCatching { tempAud.delete() }
+      }
+    } else {
+      onProgress(10, "Downloading ${selected.label}…")
+      downloadUrlToFile(selected.url, finalFile, selected.referer, selected.userAgent, processId) { pct ->
+        onProgress(pct.coerceIn(10, 99), "Downloading $pct%")
       }
     }
+  }
+
+  private fun pickStreamForPreset(streams: List<StreamOption>, preset: DownloadPreset): StreamOption {
+    if (preset.isAudioOnly) {
+      streams.firstOrNull { it.mediaType == MediaType.AUDIO }?.let { return it }
+    }
+    val videos = streams.filter { it.mediaType == MediaType.VIDEO }
+    if (videos.isNotEmpty()) {
+      return when (preset) {
+        DownloadPreset.BEST_MP4 -> videos.maxByOrNull { it.height } ?: videos.first()
+        DownloadPreset.HD_1080 ->
+          videos.filter { it.height <= 1080 }.maxByOrNull { it.height }
+            ?: videos.minByOrNull { it.height }
+            ?: videos.first()
+        DownloadPreset.SD_720 ->
+          videos.filter { it.height <= 720 }.maxByOrNull { it.height }
+            ?: videos.minByOrNull { it.height }
+            ?: videos.first()
+        DownloadPreset.AUDIO_ONLY -> videos.first()
+      }
+    }
+    return streams.first()
+  }
+
+  fun cancelDownload(processId: String) {
+    cancelledIds.add(processId)
+    activeCalls.remove(processId)?.cancel()
+  }
 
   suspend fun checkConnectivity(): Pair<Boolean, String> =
     withContext(Dispatchers.IO) {
@@ -267,177 +367,116 @@ class LinkExtractorEngine {
             .header("User-Agent", userAgent)
             .build()
         client.newCall(req).execute().use { resp ->
-          (resp.code in 200..399) to "HTTP ${resp.code} • Network ready"
+          (resp.code in 200..399) to "HTTP ${resp.code} • Online extractor ready"
         }
       }.getOrElse { false to (it.message ?: "Offline or unreachable") }
     }
 
-  private fun queryCustomServer(serverBaseUrl: String, targetUrl: String): List<MediaCandidate> {
-    return runCatching {
-      val endpoint = serverBaseUrl.trimEnd('/')
-      val payload = JSONObject().put("url", targetUrl).toString()
-      val req =
-        Request.Builder()
-          .url(endpoint)
-          .header("Accept", "application/json")
-          .header("Content-Type", "application/json")
-          .header("User-Agent", userAgent)
-          .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-          .build()
-
-      client.newCall(req).execute().use { resp ->
-        if (!resp.isSuccessful) return emptyList()
-        val raw = resp.body?.string().orEmpty()
-        if (raw.isBlank()) return emptyList()
-        val json = JSONObject(raw)
-        val out = mutableListOf<MediaCandidate>()
-
-        val directUrl = json.optString("url")
-        if (directUrl.startsWith("http")) {
-          val mime = inferMimeFromUrl(directUrl)
-          val mediaType = mediaTypeFromMime(mime, directUrl)
-          out.add(MediaCandidate(directUrl, "Custom Server (${mediaType.label})", mediaType, mime))
-        }
-        val audioUrl = json.optString("audio")
-        if (audioUrl.startsWith("http")) {
-          out.add(MediaCandidate(audioUrl, "Custom Server Audio", MediaType.AUDIO, "audio/mpeg"))
-        }
-        val picker: JSONArray? = json.optJSONArray("picker")
-        if (picker != null) {
-          for (i in 0 until picker.length()) {
-            val item = picker.optJSONObject(i) ?: continue
-            val itemUrl = item.optString("url")
-            if (itemUrl.startsWith("http")) {
-              val kind = item.optString("type").lowercase()
-              val mt =
-                when (kind) {
-                  "video" -> MediaType.VIDEO
-                  "audio" -> MediaType.AUDIO
-                  else -> mediaTypeFromMime(inferMimeFromUrl(itemUrl), itemUrl)
-                }
-              out.add(
-                MediaCandidate(
-                  itemUrl,
-                  "Custom Server Item ${i + 1}",
-                  mt,
-                  defaultMimeFor(mt),
-                )
-              )
-            }
-          }
-        }
-        out
-      }
-    }.getOrDefault(emptyList())
-  }
-
-  private data class UrlInspection(
-    val isDirectMedia: Boolean,
-    val mediaType: MediaType,
-    val mimeType: String,
-    val htmlBody: String?,
-  )
-
-  private fun inspectUrlContent(url: String): UrlInspection {
-    return runCatching {
-      val req = Request.Builder().url(url).header("User-Agent", userAgent).get().build()
-      client.newCall(req).execute().use { resp ->
-        val rawMime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
-        val isDirect =
-          rawMime.startsWith("video/") ||
-            rawMime.startsWith("audio/") ||
-            rawMime.startsWith("image/") ||
-            rawMime == "application/pdf" ||
-            url.lowercase().substringBefore('?').let { clean ->
-              clean.endsWith(".mp4") ||
-                clean.endsWith(".webm") ||
-                clean.endsWith(".mov") ||
-                clean.endsWith(".mp3") ||
-                clean.endsWith(".m4a") ||
-                clean.endsWith(".wav") ||
-                clean.endsWith(".png") ||
-                clean.endsWith(".jpg") ||
-                clean.endsWith(".jpeg") ||
-                clean.endsWith(".webp") ||
-                clean.endsWith(".pdf")
-            }
-
-        if (isDirect) {
-          val mime = rawMime.ifBlank { inferMimeFromUrl(url) }
-          UrlInspection(true, mediaTypeFromMime(mime, url), mime, null)
-        } else {
-          val html =
-            if (rawMime.contains("html") || rawMime.contains("text") || rawMime.isEmpty()) {
-              resp.body?.string()?.take(250_000)
+  private fun traceRedirects(startUrl: String): List<String> {
+    val chain = mutableListOf(startUrl)
+    var currentUrl = startUrl
+    for (hop in 0 until 8) {
+      val hopReq = Request.Builder().url(currentUrl).header("User-Agent", userAgent).get().build()
+      val nextLocation =
+        runCatching {
+          noRedirectClient.newCall(hopReq).execute().use { resp ->
+            if (resp.code in 300..399) {
+              val loc = resp.header("Location")
+              if (!loc.isNullOrBlank()) resolveRelativeUrl(currentUrl, loc) else null
             } else {
               null
             }
-          UrlInspection(false, MediaType.IMAGE, rawMime, html)
-        }
+          }
+        }.getOrNull()
+
+      if (nextLocation != null && nextLocation !in chain) {
+        chain.add(nextLocation)
+        currentUrl = nextLocation
+      } else {
+        break
       }
-    }.getOrElse {
-      val guessedMime = inferMimeFromUrl(url)
-      val guessedDirect = guessedMime != "application/octet-stream"
-      UrlInspection(guessedDirect, mediaTypeFromMime(guessedMime, url), guessedMime, null)
     }
+    return chain
   }
 
-  private fun extractRedditPublicMedia(url: String): Pair<String, List<MediaCandidate>>? {
+  private fun checkDirectMediaMime(url: String): String? {
+    val clean = url.lowercase().substringBefore('?').substringBefore('#')
+    val knownDirectExts =
+      listOf(".mp4", ".webm", ".mov", ".mkv", ".mp3", ".m4a", ".wav", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf")
+    if (knownDirectExts.any { clean.endsWith(it) }) {
+      return inferMimeFromUrl(url)
+    }
     return runCatching {
-      val clean = url.substringBefore('?').trimEnd('/')
-      if (!clean.contains("reddit.com")) return null
-      val jsonUrl = "$clean.json"
-      val req = Request.Builder().url(jsonUrl).header("User-Agent", userAgent).get().build()
+      val req = Request.Builder().url(url).head().header("User-Agent", userAgent).build()
       client.newCall(req).execute().use { resp ->
-        if (!resp.isSuccessful) return null
-        val text = resp.body?.string().orEmpty()
-        val arr = JSONArray(text)
-        val post =
-          arr.optJSONObject(0)
-            ?.optJSONObject("data")
-            ?.optJSONArray("children")
-            ?.optJSONObject(0)
-            ?.optJSONObject("data") ?: return null
-        val title = post.optString("title")
-        val list = mutableListOf<MediaCandidate>()
-        val fallbackVideo =
-          post.optJSONObject("secure_media")?.optJSONObject("reddit_video")?.optString("fallback_url")
-            ?: post.optJSONObject("media")?.optJSONObject("reddit_video")?.optString("fallback_url")
-        if (!fallbackVideo.isNullOrBlank() && fallbackVideo.startsWith("http")) {
-          list.add(MediaCandidate(fallbackVideo, "Reddit Video (MP4)", MediaType.VIDEO, "video/mp4"))
-        }
-        val dest = post.optString("url_overridden_by_dest")
-        if (dest.startsWith("http") &&
-          (dest.endsWith(".jpg") || dest.endsWith(".png") || dest.endsWith(".webp") || dest.endsWith(".gif") || dest.endsWith(".mp4"))
+        val rawMime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (rawMime.startsWith("video/") || rawMime.startsWith("audio/") ||
+          rawMime.startsWith("image/") || rawMime == "application/pdf"
         ) {
-          val mime = inferMimeFromUrl(dest)
-          list.add(MediaCandidate(dest, "Reddit Post Media", mediaTypeFromMime(mime, dest), mime))
-        }
-        title to list
+          rawMime
+        } else null
       }
     }.getOrNull()
   }
 
-  private fun fetchOEmbedMetadata(url: String, platform: String): Pair<String, String?>? {
-    val endpoint =
-      when (platform) {
-        "YouTube" -> "https://www.youtube.com/oembed?format=json&url=${java.net.URLEncoder.encode(url, "UTF-8")}"
-        "TikTok" -> "https://www.tiktok.com/oembed?url=${java.net.URLEncoder.encode(url, "UTF-8")}"
-        "SoundCloud" -> "https://soundcloud.com/oembed?format=json&url=${java.net.URLEncoder.encode(url, "UTF-8")}"
-        "Spotify" -> "https://open.spotify.com/oembed?url=${java.net.URLEncoder.encode(url, "UTF-8")}"
-        "Vimeo" -> "https://vimeo.com/api/oembed.json?url=${java.net.URLEncoder.encode(url, "UTF-8")}"
-        else -> return null
+  private fun downloadUrlToFile(
+    url: String,
+    destFile: File,
+    referer: String?,
+    streamUserAgent: String?,
+    processId: String,
+    onProgress: (Int) -> Unit,
+  ): Long {
+    val builder =
+      Request.Builder()
+        .url(url)
+        .header("User-Agent", streamUserAgent?.takeIf { it.isNotBlank() } ?: userAgent)
+        .get()
+    if (!referer.isNullOrBlank()) {
+      builder.header("Referer", referer)
+    }
+    val call = client.newCall(builder.build())
+    activeCalls[processId] = call
+    try {
+      call.execute().use { response ->
+        if (!response.isSuccessful) {
+          throw IllegalStateException("Download failed with HTTP ${response.code}")
+        }
+        val body = response.body ?: throw IllegalStateException("Empty response body")
+        val total = body.contentLength()
+        destFile.parentFile?.mkdirs()
+
+        var downloaded = 0L
+        var lastPct = -1
+        body.byteStream().use { input ->
+          FileOutputStream(destFile).use { output ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+              if (processId in cancelledIds) throw InterruptedException("Download cancelled")
+              val read = input.read(buffer)
+              if (read == -1) break
+              output.write(buffer, 0, read)
+              downloaded += read
+              if (total > 0) {
+                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                if (pct != lastPct) {
+                  lastPct = pct
+                  onProgress(pct)
+                }
+              }
+            }
+            output.flush()
+          }
+        }
+        if (downloaded == 0L) {
+          destFile.delete()
+          throw IllegalStateException("Downloaded file was empty")
+        }
+        return downloaded
       }
-    return runCatching {
-      val req = Request.Builder().url(endpoint).header("User-Agent", userAgent).get().build()
-      client.newCall(req).execute().use { resp ->
-        if (!resp.isSuccessful) return null
-        val json = JSONObject(resp.body?.string().orEmpty())
-        val title = json.optString("title")
-        val thumb = json.optString("thumbnail_url").takeIf { it.startsWith("http") }
-        title to thumb
-      }
-    }.getOrNull()
+    } finally {
+      activeCalls.remove(processId)
+    }
   }
 
   private fun extractEmbeddedOrBase64Targets(url: String): List<String> {
@@ -470,113 +509,36 @@ class LinkExtractorEngine {
     }.getOrNull()
   }
 
-  private fun extractTitleFromHtml(html: String): String? {
-    val ogTitle = extractMetaContent(html, "og:title")
-    if (!ogTitle.isNullOrBlank()) return decodeHtmlEntities(ogTitle)
-    val titleRegex = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-    return titleRegex.find(html)?.groupValues?.getOrNull(1)?.let { decodeHtmlEntities(it.trim()) }
-  }
-
-  private fun extractMetaRefreshUrl(html: String, baseUrl: String): String? {
-    val regex = Regex("""http-equiv=["']refresh["'][^>]*content=["'][^"']*url=([^"'\s>]+)""", RegexOption.IGNORE_CASE)
-    val raw = regex.find(html)?.groupValues?.getOrNull(1) ?: return null
-    return resolveRelativeUrl(baseUrl, decodeHtmlEntities(raw))
-  }
-
-  private fun extractMediaFromHtml(html: String, baseUrl: String): List<MediaCandidate> {
-    val results = mutableListOf<MediaCandidate>()
-    listOf("og:video:secure_url", "og:video:url", "og:video", "twitter:player:stream").forEach { prop ->
-      extractMetaContent(html, prop)?.let { raw ->
-        val resolved = resolveRelativeUrl(baseUrl, decodeHtmlEntities(raw))
-        if (resolved.startsWith("http") && !resolved.endsWith(".html")) {
-          results.add(MediaCandidate(resolved, "Page Video ($prop)", MediaType.VIDEO, "video/mp4"))
-        }
-      }
-    }
-    listOf("og:audio:secure_url", "og:audio").forEach { prop ->
-      extractMetaContent(html, prop)?.let { raw ->
-        val resolved = resolveRelativeUrl(baseUrl, decodeHtmlEntities(raw))
-        if (resolved.startsWith("http")) {
-          results.add(MediaCandidate(resolved, "Page Audio", MediaType.AUDIO, "audio/mpeg"))
-        }
-      }
-    }
-    listOf("og:image:secure_url", "og:image", "twitter:image").forEach { prop ->
-      extractMetaContent(html, prop)?.let { raw ->
-        val resolved = resolveRelativeUrl(baseUrl, decodeHtmlEntities(raw))
-        if (resolved.startsWith("http")) {
-          val mime = inferMimeFromUrl(resolved).let { if (it == "application/octet-stream") "image/jpeg" else it }
-          results.add(MediaCandidate(resolved, "Preview Image", MediaType.IMAGE, mime))
-        }
-      }
-    }
-    val mediaSrcRegex =
-      Regex("""<(?:video|audio|source)[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-    mediaSrcRegex.findAll(html).take(4).forEach { match ->
-      val resolved = resolveRelativeUrl(baseUrl, decodeHtmlEntities(match.groupValues[1]))
-      if (resolved.startsWith("http")) {
-        val mime = inferMimeFromUrl(resolved)
-        val mt = mediaTypeFromMime(mime, resolved)
-        results.add(MediaCandidate(resolved, "Embedded ${mt.label}", mt, mime))
-      }
-    }
-    return results
-  }
-
-  private fun extractMetaContent(html: String, key: String): String? {
-    val escaped = Regex.escape(key)
-    val pattern1 =
-      Regex(
-        """<meta[^>]+(?:property|name)=["']$escaped["'][^>]+content=["']([^"']+)["']""",
-        RegexOption.IGNORE_CASE,
-      )
-    val pattern2 =
-      Regex(
-        """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']$escaped["']""",
-        RegexOption.IGNORE_CASE,
-      )
-    return pattern1.find(html)?.groupValues?.getOrNull(1)
-      ?: pattern2.find(html)?.groupValues?.getOrNull(1)
-  }
-
   private fun resolveRelativeUrl(baseUrl: String, target: String): String {
     return runCatching { URI(baseUrl).resolve(target).toString() }.getOrDefault(target)
   }
 
-  private fun decodeHtmlEntities(text: String): String =
-    text
-      .replace("&amp;", "&")
-      .replace("&quot;", "\"")
-      .replace("&#39;", "'")
-      .replace("&lt;", "<")
-      .replace("&gt;", ">")
-      .trim()
-
   private fun suggestTitleFromUrl(url: String, platform: String): String {
     val segment =
       runCatching { URI(url).path?.trimEnd('/')?.substringAfterLast('/') }.getOrNull().orEmpty()
-    return if (segment.isNotBlank() && segment.length <= 48) {
-      segment
-    } else {
-      "$platform Save"
-    }
+    return if (segment.isNotBlank() && segment.length <= 48) segment else "$platform Save"
   }
+
+  private fun sanitizeFileStem(raw: String): String =
+    raw.replace(Regex("""[^a-zA-Z0-9._-]"""), "_").trim('_').take(40).ifBlank { "MonoSave" }
 
   fun inferMimeFromUrl(url: String): String {
     val clean = url.lowercase().substringBefore('?').substringBefore('#')
     return when {
       clean.endsWith(".mp4") -> "video/mp4"
       clean.endsWith(".webm") -> "video/webm"
+      clean.endsWith(".mkv") -> "video/x-matroska"
       clean.endsWith(".mov") -> "video/quicktime"
       clean.endsWith(".mp3") -> "audio/mpeg"
       clean.endsWith(".m4a") -> "audio/mp4"
+      clean.endsWith(".opus") -> "audio/opus"
       clean.endsWith(".wav") -> "audio/wav"
       clean.endsWith(".png") -> "image/png"
       clean.endsWith(".webp") -> "image/webp"
       clean.endsWith(".gif") -> "image/gif"
       clean.endsWith(".jpg") || clean.endsWith(".jpeg") -> "image/jpeg"
       clean.endsWith(".pdf") -> "application/pdf"
-      else -> "application/octet-stream"
+      else -> "video/mp4"
     }
   }
 
@@ -612,12 +574,4 @@ class LinkExtractorEngine {
       }
     }
   }
-
-  private fun defaultMimeFor(mediaType: MediaType): String =
-    when (mediaType) {
-      MediaType.VIDEO -> "video/mp4"
-      MediaType.AUDIO -> "audio/mpeg"
-      MediaType.IMAGE -> "image/jpeg"
-      MediaType.PDF -> "application/pdf"
-    }
 }

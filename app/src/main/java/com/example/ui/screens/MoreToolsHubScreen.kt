@@ -20,15 +20,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.AutoAwesomeMosaic
+import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MonitorHeart
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -60,6 +57,7 @@ private data class ToolHubEntry(
 
 @Composable
 fun MoreToolsHubScreen(
+  onExtractAudio: () -> Unit,
   onOpenTool: (ToolRoute) -> Unit,
   onOpenScan: () -> Unit,
   onOpenAllPlatforms: () -> Unit,
@@ -68,48 +66,32 @@ fun MoreToolsHubScreen(
   val entries =
     listOf(
       ToolHubEntry(
-        title = "Shortlink & Media URL Resolver",
-        subtitle = "Trace redirects, decode wrapped links & inspect media streams",
-        badge = "Network",
+        title = "Extract Audio",
+        subtitle = "Save audio tracks directly from supported video and music links",
+        badge = "Audio",
+        icon = Icons.Rounded.Audiotrack,
+        tag = "tool_extract_audio",
+        onClick = onExtractAudio,
+      ),
+      ToolHubEntry(
+        title = "URL & Stream Inspector",
+        subtitle = "Trace redirects, inspect metadata & pick video or audio streams",
+        badge = "Online",
         icon = Icons.Rounded.Link,
         tag = "tool_url_resolver",
         onClick = { onOpenTool(ToolRoute.URL_RESOLVER) },
       ),
       ToolHubEntry(
-        title = "Image Converter & Resizer",
-        subtitle = "Convert between WebP, JPG & PNG with scale and quality control",
-        badge = "Offline",
-        icon = Icons.Rounded.Transform,
-        tag = "tool_image_converter",
-        onClick = { onOpenTool(ToolRoute.IMAGE_CONVERTER) },
-      ),
-      ToolHubEntry(
-        title = "Images to PDF",
-        subtitle = "Combine multiple photos into an A4 or Fit-to-Image PDF",
-        badge = "Offline",
-        icon = Icons.Rounded.PictureAsPdf,
-        tag = "tool_images_to_pdf",
-        onClick = { onOpenTool(ToolRoute.IMAGES_TO_PDF) },
-      ),
-      ToolHubEntry(
-        title = "PDF to Images",
-        subtitle = "Render and export selected PDF pages as crisp PNG or JPG files",
-        badge = "Offline",
-        icon = Icons.Rounded.PhotoLibrary,
-        tag = "tool_pdf_to_images",
-        onClick = { onOpenTool(ToolRoute.PDF_TO_IMAGES) },
-      ),
-      ToolHubEntry(
         title = "Link & Text Scanner",
         subtitle = "Extract clean URLs from copied messages, notes & snippets",
-        badge = "Utility",
+        badge = "Scanner",
         icon = Icons.Rounded.QrCodeScanner,
         tag = "tool_scan_links",
         onClick = onOpenScan,
       ),
       ToolHubEntry(
         title = "Supported Platforms",
-        subtitle = "Browse 16+ supported media platforms & URL patterns",
+        subtitle = "Browse supported social, music & direct media platforms",
         badge = "Catalog",
         icon = Icons.Rounded.Star,
         tag = "tool_platforms",
@@ -117,7 +99,7 @@ fun MoreToolsHubScreen(
       ),
       ToolHubEntry(
         title = "Diagnostics & Storage",
-        subtitle = "Test network reachability, custom server status & cache usage",
+        subtitle = "Test network reachability, remote endpoint & cache footprint",
         badge = "System",
         icon = Icons.Rounded.MonitorHeart,
         tag = "tool_diagnostics",
@@ -137,14 +119,14 @@ fun MoreToolsHubScreen(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Column {
+          Column(modifier = Modifier.weight(1f)) {
             Text(
               text = "Tools & More",
               style = MaterialTheme.typography.headlineLarge,
               color = MonoWhite,
             )
             Text(
-              text = "Client-side utilities with zero tracking",
+              text = "MonoSave online media & link tools",
               style = MaterialTheme.typography.bodyMedium,
               color = MonoMuted,
             )
@@ -155,41 +137,6 @@ fun MoreToolsHubScreen(
             onClick = onOpenSettings,
             modifier = Modifier.testTag("more_settings_button"),
           )
-        }
-      }
-
-      item {
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(20.dp),
-          color = MonoCardElevated,
-          border = BorderStroke(1.dp, MonoBorder),
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.AutoAwesomeMosaic,
-              contentDescription = null,
-              tint = MonoWhite,
-              modifier = Modifier.size(24.dp),
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column {
-              Text(
-                text = "Local-First Utility Suite",
-                style = MaterialTheme.typography.titleMedium,
-                color = MonoWhite,
-              )
-              Spacer(modifier = Modifier.height(2.dp))
-              Text(
-                text = "All image conversions and PDF workflows run natively on-device.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MonoMuted,
-              )
-            }
-          }
         }
       }
 

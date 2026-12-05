@@ -5,7 +5,6 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -13,36 +12,51 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "monosave_prefs")
 
+enum class DownloadPreset(val label: String, val shortLabel: String, val isAudioOnly: Boolean) {
+  BEST_MP4("Best Quality (MP4)", "Best", false),
+  HD_1080("1080p HD (MP4)", "1080p", false),
+  SD_720("720p (MP4)", "720p", false),
+  AUDIO_ONLY("Audio Only (M4A / MP3)", "Audio", true),
+}
+
 data class UserSettings(
-  val customServerUrl: String = "",
+  val defaultPreset: DownloadPreset = DownloadPreset.BEST_MP4,
+  val askFormatBeforeDownload: Boolean = false,
   val monochromeThumbnails: Boolean = true,
   val autoCheckClipboard: Boolean = false,
-  val defaultImageFormat: String = "WEBP",
-  val defaultImageQuality: Int = 88,
+  val customEndpointUrl: String = "",
 )
 
 class SettingsStore(private val context: Context) {
   private object Keys {
-    val CUSTOM_SERVER_URL = stringPreferencesKey("custom_server_url")
+    val DEFAULT_PRESET = stringPreferencesKey("default_preset")
+    val ASK_FORMAT = booleanPreferencesKey("ask_format_before_download")
     val MONOCHROME_THUMBNAILS = booleanPreferencesKey("monochrome_thumbnails")
     val AUTO_CHECK_CLIPBOARD = booleanPreferencesKey("auto_check_clipboard")
-    val DEFAULT_IMAGE_FORMAT = stringPreferencesKey("default_image_format")
-    val DEFAULT_IMAGE_QUALITY = intPreferencesKey("default_image_quality")
+    val CUSTOM_ENDPOINT_URL = stringPreferencesKey("custom_endpoint_url")
   }
 
   val settings: Flow<UserSettings> =
     context.dataStore.data.map { prefs ->
+      val preset =
+        runCatching {
+          DownloadPreset.valueOf(prefs[Keys.DEFAULT_PRESET] ?: DownloadPreset.BEST_MP4.name)
+        }.getOrDefault(DownloadPreset.BEST_MP4)
       UserSettings(
-        customServerUrl = prefs[Keys.CUSTOM_SERVER_URL] ?: "",
+        defaultPreset = preset,
+        askFormatBeforeDownload = prefs[Keys.ASK_FORMAT] ?: false,
         monochromeThumbnails = prefs[Keys.MONOCHROME_THUMBNAILS] ?: true,
         autoCheckClipboard = prefs[Keys.AUTO_CHECK_CLIPBOARD] ?: false,
-        defaultImageFormat = prefs[Keys.DEFAULT_IMAGE_FORMAT] ?: "WEBP",
-        defaultImageQuality = prefs[Keys.DEFAULT_IMAGE_QUALITY] ?: 88,
+        customEndpointUrl = prefs[Keys.CUSTOM_ENDPOINT_URL] ?: "",
       )
     }
 
-  suspend fun updateCustomServerUrl(url: String) {
-    context.dataStore.edit { it[Keys.CUSTOM_SERVER_URL] = url.trim() }
+  suspend fun updateDefaultPreset(preset: DownloadPreset) {
+    context.dataStore.edit { it[Keys.DEFAULT_PRESET] = preset.name }
+  }
+
+  suspend fun updateAskFormatBeforeDownload(enabled: Boolean) {
+    context.dataStore.edit { it[Keys.ASK_FORMAT] = enabled }
   }
 
   suspend fun updateMonochromeThumbnails(enabled: Boolean) {
@@ -53,11 +67,7 @@ class SettingsStore(private val context: Context) {
     context.dataStore.edit { it[Keys.AUTO_CHECK_CLIPBOARD] = enabled }
   }
 
-  suspend fun updateDefaultImageFormat(format: String) {
-    context.dataStore.edit { it[Keys.DEFAULT_IMAGE_FORMAT] = format }
-  }
-
-  suspend fun updateDefaultImageQuality(quality: Int) {
-    context.dataStore.edit { it[Keys.DEFAULT_IMAGE_QUALITY] = quality.coerceIn(10, 100) }
+  suspend fun updateCustomEndpointUrl(url: String) {
+    context.dataStore.edit { it[Keys.CUSTOM_ENDPOINT_URL] = url.trim() }
   }
 }

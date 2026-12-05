@@ -27,7 +27,7 @@ data class SavedMediaEntity(
   val createdAt: Long = System.currentTimeMillis(),
 ) {
   fun resolvedMediaType(): MediaType =
-    runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.IMAGE)
+    runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.VIDEO)
 }
 
 data class PlatformInfo(
@@ -49,7 +49,7 @@ object SupportedPlatformsCatalog {
         shortTag = "TT",
         domains = listOf("tiktok.com", "vm.tiktok.com", "vt.tiktok.com"),
         sampleHint = "https://www.tiktok.com/@creator/video/...",
-        capabilities = "Public metadata, shortlink unwrapping & custom server stream",
+        capabilities = "Watermark-free HD video, slides & audio via MonoSave Cloud API",
         featuredOnHome = true,
       ),
       PlatformInfo(
@@ -58,7 +58,7 @@ object SupportedPlatformsCatalog {
         shortTag = "YT",
         domains = listOf("youtube.com", "youtu.be", "music.youtube.com"),
         sampleHint = "https://youtu.be/...",
-        capabilities = "Public oEmbed info, thumbnail save & custom server stream",
+        capabilities = "HD MP4 video & audio stream extraction via multi-mirror resolvers",
         featuredOnHome = true,
       ),
       PlatformInfo(
@@ -67,7 +67,7 @@ object SupportedPlatformsCatalog {
         shortTag = "IG",
         domains = listOf("instagram.com", "instagr.am"),
         sampleHint = "https://www.instagram.com/reel/...",
-        capabilities = "OpenGraph media extraction & custom server stream",
+        capabilities = "Reels, videos & photos extracted directly via MonoSave",
         featuredOnHome = true,
       ),
       PlatformInfo(
@@ -76,7 +76,7 @@ object SupportedPlatformsCatalog {
         shortTag = "X",
         domains = listOf("x.com", "twitter.com", "t.co"),
         sampleHint = "https://x.com/user/status/...",
-        capabilities = "Redirect tracing, OpenGraph preview & custom server stream",
+        capabilities = "High-bitrate MP4 videos, GIFs & images from X posts",
         featuredOnHome = true,
       ),
       PlatformInfo(
@@ -85,7 +85,7 @@ object SupportedPlatformsCatalog {
         shortTag = "SP",
         domains = listOf("open.spotify.com", "spotify.link"),
         sampleHint = "https://open.spotify.com/track/...",
-        capabilities = "Track/album oEmbed metadata, artwork & custom server",
+        capabilities = "Track audio preview & cover artwork extraction",
         featuredOnHome = true,
       ),
       PlatformInfo(
@@ -94,7 +94,7 @@ object SupportedPlatformsCatalog {
         shortTag = "SC",
         domains = listOf("soundcloud.com", "on.soundcloud.com"),
         sampleHint = "https://soundcloud.com/artist/track",
-        capabilities = "Shortlink resolution, oEmbed & artwork extraction",
+        capabilities = "Direct MP3/audio stream & artwork download",
       ),
       PlatformInfo(
         id = "reddit",
@@ -102,7 +102,7 @@ object SupportedPlatformsCatalog {
         shortTag = "RD",
         domains = listOf("reddit.com", "redd.it", "v.redd.it", "i.redd.it"),
         sampleHint = "https://www.reddit.com/r/.../comments/...",
-        capabilities = "Public JSON post media & direct i.redd.it/v.redd.it extraction",
+        capabilities = "Muxed Reddit MP4 video + audio & gallery image download",
       ),
       PlatformInfo(
         id = "facebook",
@@ -110,7 +110,7 @@ object SupportedPlatformsCatalog {
         shortTag = "FB",
         domains = listOf("facebook.com", "fb.watch", "fb.com"),
         sampleHint = "https://fb.watch/...",
-        capabilities = "Shortlink resolution & OpenGraph video/image extraction",
+        capabilities = "Reels & public HD/SD video extraction",
       ),
       PlatformInfo(
         id = "pinterest",
@@ -118,7 +118,7 @@ object SupportedPlatformsCatalog {
         shortTag = "PI",
         domains = listOf("pinterest.com", "pin.it"),
         sampleHint = "https://pin.it/...",
-        capabilities = "Shortlink unwrapping & high-res pin media extraction",
+        capabilities = "Video pins & full-resolution image extraction",
       ),
       PlatformInfo(
         id = "vimeo",
@@ -126,7 +126,7 @@ object SupportedPlatformsCatalog {
         shortTag = "VM",
         domains = listOf("vimeo.com", "player.vimeo.com"),
         sampleHint = "https://vimeo.com/...",
-        capabilities = "oEmbed metadata & OpenGraph video discovery",
+        capabilities = "HD progressive MP4 video & audio download",
       ),
       PlatformInfo(
         id = "twitch",
@@ -134,7 +134,7 @@ object SupportedPlatformsCatalog {
         shortTag = "TW",
         domains = listOf("twitch.tv", "clips.twitch.tv"),
         sampleHint = "https://clips.twitch.tv/...",
-        capabilities = "Clip metadata & custom server stream support",
+        capabilities = "Clips & public media stream extraction",
       ),
       PlatformInfo(
         id = "weibo",
@@ -142,7 +142,7 @@ object SupportedPlatformsCatalog {
         shortTag = "WB",
         domains = listOf("weibo.com", "weibo.cn", "m.weibo.cn"),
         sampleHint = "https://weibo.com/...",
-        capabilities = "Public post media & image extraction",
+        capabilities = "Post video & photo stream extraction",
       ),
       PlatformInfo(
         id = "bilibili",
@@ -150,7 +150,7 @@ object SupportedPlatformsCatalog {
         shortTag = "BL",
         domains = listOf("bilibili.com", "b23.tv"),
         sampleHint = "https://b23.tv/...",
-        capabilities = "Shortlink unwrapping & cover/metadata capture",
+        capabilities = "Direct MP4 video & audio playback stream download",
       ),
       PlatformInfo(
         id = "threads",
@@ -158,7 +158,7 @@ object SupportedPlatformsCatalog {
         shortTag = "TH",
         domains = listOf("threads.net", "threads.com"),
         sampleHint = "https://www.threads.net/@user/post/...",
-        capabilities = "OpenGraph media & post snapshot",
+        capabilities = "Public video & photo post extraction",
       ),
       PlatformInfo(
         id = "tumblr",
@@ -166,15 +166,15 @@ object SupportedPlatformsCatalog {
         shortTag = "TM",
         domains = listOf("tumblr.com"),
         sampleHint = "https://www.tumblr.com/...",
-        capabilities = "Direct media tag & OpenGraph extraction",
+        capabilities = "Video & image post extraction",
       ),
       PlatformInfo(
         id = "direct",
         name = "Direct Media & Shortlinks",
         shortTag = "URL",
-        domains = listOf("bit.ly", "tinyurl.com", "t.co", "safelinku.com", "boost.ink"),
-        sampleHint = "https://example.com/clip.mp4",
-        capabilities = "Direct MP4/MP3/PNG/PDF download & multi-hop redirect unwrapping",
+        domains = listOf("bit.ly", "tinyurl.com", "t.co"),
+        sampleHint = "https://example.com/video.mp4",
+        capabilities = "Unwraps shortlinks and saves MP4, MP3, PNG, JPG & PDF files",
       ),
     )
 

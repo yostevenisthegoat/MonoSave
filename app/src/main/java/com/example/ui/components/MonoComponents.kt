@@ -56,8 +56,11 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -203,6 +206,7 @@ fun MonoLinkInputCard(
   linkInput: String,
   onLinkChange: (String) -> Unit,
   onDownloadClick: () -> Unit,
+  onCancelDownload: () -> Unit = {},
   downloadState: DownloadState,
   onDismissStatus: () -> Unit,
 ) {
@@ -265,14 +269,16 @@ fun MonoLinkInputCard(
       Spacer(modifier = Modifier.height(14.dp))
 
       val isBusy =
-        downloadState is DownloadState.Resolving || downloadState is DownloadState.Downloading
+        downloadState is DownloadState.Inspecting ||
+          downloadState is DownloadState.Downloading ||
+          downloadState is DownloadState.ChoosingStream
       Surface(
         modifier =
           Modifier
             .fillMaxWidth()
             .height(52.dp)
             .clip(RoundedCornerShape(26.dp))
-            .clickable(enabled = !isBusy, onClick = onDownloadClick)
+            .clickable(onClick = { if (downloadState is DownloadState.Downloading) onCancelDownload() else if (!isBusy) onDownloadClick() })
             .testTag("download_button"),
         shape = RoundedCornerShape(26.dp),
         color = MonoActionButton,
@@ -300,14 +306,14 @@ fun MonoLinkInputCard(
           Text(
             text =
               when (downloadState) {
-                is DownloadState.Resolving -> "Resolving link…"
-                is DownloadState.Downloading ->
-                  if (downloadState.progress > 0) "Downloading ${downloadState.progress}%"
-                  else "Downloading…"
+                is DownloadState.Inspecting -> "Inspecting link…"
+                is DownloadState.Downloading -> "${downloadState.statusText} (Tap to Cancel)"
                 else -> stringResource(R.string.download_button)
               },
             style = MaterialTheme.typography.titleMedium,
             color = MonoWhite,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
           )
         }
       }
@@ -315,12 +321,20 @@ fun MonoLinkInputCard(
       when (downloadState) {
         is DownloadState.Downloading -> {
           Spacer(modifier = Modifier.height(12.dp))
-          LinearProgressIndicator(
-            progress = { (downloadState.progress / 100f).coerceIn(0.05f, 1f) },
-            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-            color = MonoWhite,
-            trackColor = MonoCardElevated,
-          )
+          if (downloadState.progress > 0) {
+            LinearProgressIndicator(
+              progress = { (downloadState.progress / 100f).coerceIn(0.05f, 1f) },
+              modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+              color = MonoWhite,
+              trackColor = MonoCardElevated,
+            )
+          } else {
+            LinearProgressIndicator(
+              modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+              color = MonoWhite,
+              trackColor = MonoCardElevated,
+            )
+          }
         }
         is DownloadState.Error -> {
           Spacer(modifier = Modifier.height(10.dp))
@@ -578,10 +592,17 @@ fun MonoSavedMediaRow(
             .background(MonoCardElevated),
         contentAlignment = Alignment.Center,
       ) {
-        val thumbFile = item.thumbnailPath?.let { File(it) }?.takeIf { it.exists() }
-        if (thumbFile != null) {
+        val thumbFile by
+          produceState<File?>(initialValue = null, item.thumbnailPath) {
+            value =
+              withContext(Dispatchers.IO) {
+                item.thumbnailPath?.let(::File)?.takeIf { it.exists() }
+              }
+          }
+        val activeThumb = thumbFile
+        if (activeThumb != null) {
           Image(
-            painter = rememberAsyncImagePainter(model = thumbFile),
+            painter = rememberAsyncImagePainter(model = activeThumb),
             contentDescription = item.fileName,
             contentScale = ContentScale.Crop,
             colorFilter = grayscaleFilter,

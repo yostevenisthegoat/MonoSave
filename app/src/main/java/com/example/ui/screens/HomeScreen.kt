@@ -64,6 +64,7 @@ fun HomeScreen(
   monochromeThumbnails: Boolean,
   onLinkChange: (String) -> Unit,
   onDownloadClick: () -> Unit,
+  onCancelDownload: () -> Unit,
   onDismissStatus: () -> Unit,
   onPasteLink: () -> Unit,
   onTypeLink: () -> Unit,
@@ -133,6 +134,7 @@ fun HomeScreen(
           linkInput = linkInput,
           onLinkChange = onLinkChange,
           onDownloadClick = onDownloadClick,
+          onCancelDownload = onCancelDownload,
           downloadState = downloadState,
           onDismissStatus = onDismissStatus,
         )

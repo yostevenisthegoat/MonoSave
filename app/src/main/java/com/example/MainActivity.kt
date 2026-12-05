@@ -40,12 +40,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.DownloadPreset
 import com.example.ui.DownloadState
 import com.example.ui.MainTab
 import com.example.ui.MonoSaveViewModel
@@ -53,16 +56,14 @@ import com.example.ui.ToolRoute
 import com.example.ui.components.MonoBottomNavBar
 import com.example.ui.screens.AllPlatformsSheet
 import com.example.ui.screens.AllQuickActionsSheet
-import com.example.ui.screens.CandidatePickerDialog
 import com.example.ui.screens.DiagnosticsScreen
+import com.example.ui.screens.ExtractAudioDialog
 import com.example.ui.screens.FavoritesScreen
+import com.example.ui.screens.FormatStreamDialog
 import com.example.ui.screens.HomeScreen
-import com.example.ui.screens.ImageConverterScreen
-import com.example.ui.screens.ImagesToPdfScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.MediaPreviewDialog
 import com.example.ui.screens.MoreToolsHubScreen
-import com.example.ui.screens.PdfToImagesScreen
 import com.example.ui.screens.PlatformDetailDialog
 import com.example.ui.screens.ScanExtractorSheet
 import com.example.ui.screens.SearchModalSheet
@@ -80,11 +81,11 @@ class MainActivity : ComponentActivity() {
   private val viewModel: MonoSaveViewModel by viewModels()
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    super.onCreate(savedInstanceState)
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
       navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
     )
+    super.onCreate(savedInstanceState)
     handleShareIntent(intent)
     setContent {
       MonoSaveTheme {
@@ -112,6 +113,7 @@ class MainActivity : ComponentActivity() {
 fun MonoSaveApp(viewModel: MonoSaveViewModel) {
   val context = LocalContext.current
   val snackbarHostState = remember { SnackbarHostState() }
+  var showExtractAudioDialog by remember { mutableStateOf(false) }
 
   val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
   val activeTool by viewModel.activeTool.collectAsStateWithLifecycle()
@@ -136,9 +138,6 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
   val previewItem by viewModel.previewItem.collectAsStateWithLifecycle()
 
   val resolverState by viewModel.resolverState.collectAsStateWithLifecycle()
-  val imageConverterState by viewModel.imageConverterState.collectAsStateWithLifecycle()
-  val imagesToPdfState by viewModel.imagesToPdfState.collectAsStateWithLifecycle()
-  val pdfToImagesState by viewModel.pdfToImagesState.collectAsStateWithLifecycle()
   val diagnosticsState by viewModel.diagnosticsState.collectAsStateWithLifecycle()
 
   LaunchedEffect(Unit) {
@@ -201,45 +200,8 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
           UrlResolverScreen(
             state = resolverState,
             onInputChange = viewModel::updateResolverInput,
-            onResolve = viewModel::runUrlResolver,
-            onSendToDownload = viewModel::sendResolvedUrlToHome,
-            onBack = viewModel::closeTool,
-          )
-        }
-        ToolRoute.IMAGE_CONVERTER -> {
-          ImageConverterScreen(
-            state = imageConverterState,
-            onPickImage = viewModel::setImageConverterSource,
-            onFormatChange = viewModel::updateImageConverterFormat,
-            onQualityChange = viewModel::updateImageConverterQuality,
-            onScaleChange = viewModel::updateImageConverterScale,
-            onConvert = viewModel::runImageConversion,
-            onOpenSaved = viewModel::openPreview,
-            onBack = viewModel::closeTool,
-          )
-        }
-        ToolRoute.IMAGES_TO_PDF -> {
-          ImagesToPdfScreen(
-            state = imagesToPdfState,
-            onAddImages = viewModel::addImagesForPdf,
-            onRemoveImage = viewModel::removeImageForPdf,
-            onMoveImage = viewModel::moveImageForPdf,
-            onNameChange = viewModel::updatePdfDocumentName,
-            onPresetChange = viewModel::updatePdfPreset,
-            onCreatePdf = viewModel::generatePdfFromImages,
-            onOpenSaved = viewModel::openPreview,
-            onBack = viewModel::closeTool,
-          )
-        }
-        ToolRoute.PDF_TO_IMAGES -> {
-          PdfToImagesScreen(
-            state = pdfToImagesState,
-            onPickPdf = viewModel::loadPdfForExport,
-            onTogglePage = viewModel::togglePdfPageSelected,
-            onSelectAll = viewModel::selectAllPdfPages,
-            onFormatChange = viewModel::updatePdfToImagesFormat,
-            onExportPages = viewModel::exportSelectedPdfPages,
-            onOpenSaved = viewModel::openPreview,
+            onResolve = viewModel::runUrlInspector,
+            onDownloadStream = viewModel::sendInspectedStreamToDownload,
             onBack = viewModel::closeTool,
           )
         }
@@ -301,7 +263,8 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
                       recentSaves = recentSaves,
                       monochromeThumbnails = settings.monochromeThumbnails,
                       onLinkChange = viewModel::updateLinkInput,
-                      onDownloadClick = viewModel::startDownloadFromInput,
+                      onDownloadClick = { viewModel.startDownloadFromInput() },
+                      onCancelDownload = viewModel::cancelActiveDownload,
                       onDismissStatus = viewModel::dismissDownloadState,
                       onPasteLink = pasteFromClipboard,
                       onTypeLink = { viewModel.setShowTypeLinkDialog(true) },
@@ -353,6 +316,7 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
                   }
                   MainTab.MORE -> {
                     MoreToolsHubScreen(
+                      onExtractAudio = { showExtractAudioDialog = true },
                       onOpenTool = viewModel::openTool,
                       onOpenScan = { viewModel.setShowScanSheet(true) },
                       onOpenAllPlatforms = { viewModel.setShowAllPlatforms(true) },
@@ -395,9 +359,11 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
   if (showSettings) {
     SettingsModalSheet(
       settings = settings,
-      onSaveServerUrl = viewModel::saveCustomServerUrl,
+      onSelectPreset = viewModel::saveDefaultPreset,
+      onToggleAskFormat = viewModel::toggleAskFormatBeforeDownload,
       onToggleMonoThumbnails = viewModel::toggleMonochromeThumbnails,
       onToggleAutoClipboard = viewModel::toggleAutoCheckClipboard,
+      onSaveCustomEndpoint = viewModel::saveCustomEndpointUrl,
       onOpenDiagnostics = { viewModel.openTool(ToolRoute.DIAGNOSTICS) },
       onDismiss = { viewModel.setShowSettings(false) },
     )
@@ -418,6 +384,7 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
       onPasteLink = pasteFromClipboard,
       onTypeLink = { viewModel.setShowTypeLinkDialog(true) },
       onScan = { viewModel.setShowScanSheet(true) },
+      onExtractAudio = { showExtractAudioDialog = true },
       onOpenTool = viewModel::openTool,
       onDismiss = { viewModel.setShowAllQuickActions(false) },
     )
@@ -428,19 +395,35 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
       initialUrl = linkInput,
       onConfirm = { typed ->
         viewModel.updateLinkInput(typed)
-        viewModel.resolveAndDownload(typed)
+        viewModel.startDownloadFromInput()
       },
       onDismiss = { viewModel.setShowTypeLinkDialog(false) },
     )
   }
 
+  if (showExtractAudioDialog) {
+    ExtractAudioDialog(
+      initialUrl = linkInput,
+      onConfirm = { typed ->
+        viewModel.updateLinkInput(typed)
+        viewModel.selectTab(MainTab.HOME)
+        viewModel.executeDownload(typed, DownloadPreset.AUDIO_ONLY)
+      },
+      onDismiss = { showExtractAudioDialog = false },
+    )
+  }
+
   if (showScanSheet) {
+    var initialScanSnippet by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+      initialScanSnippet = readClipboardText(context).orEmpty()
+    }
     ScanExtractorSheet(
-      initialSnippet = readClipboardText(context).orEmpty(),
+      initialSnippet = initialScanSnippet,
       extractUrls = viewModel::extractUrlsFromScannedText,
       onPickUrl = { chosen ->
         viewModel.updateLinkInput(chosen)
-        viewModel.resolveAndDownload(chosen)
+        viewModel.startDownloadFromInput()
       },
       onDismiss = { viewModel.setShowScanSheet(false) },
     )
@@ -455,15 +438,14 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
   }
 
   val currentDownload = downloadState
-  if (currentDownload is DownloadState.ChoosingCandidate) {
-    CandidatePickerDialog(
-      resolution = currentDownload.resolution,
-      onSelectCandidate = { candidate ->
-        viewModel.executeCandidateDownload(
-          candidate = candidate,
-          title = currentDownload.resolution.title,
-          platform = currentDownload.resolution.platform,
-          sourceUrl = currentDownload.resolution.finalUrl,
+  if (currentDownload is DownloadState.ChoosingStream) {
+    FormatStreamDialog(
+      info = currentDownload.info,
+      onSelectStream = { stream ->
+        viewModel.executeDownload(
+          rawUrl = currentDownload.info.resolvedUrl,
+          preset = settings.defaultPreset,
+          explicitStream = stream,
         )
       },
       onDismiss = viewModel::dismissDownloadState,
