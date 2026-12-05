@@ -1,0 +1,6 @@
+{
+  "name": "Mono",
+  "description": "MonoSave — Save, organize, and process media locally with built-in link resolution and offline utilities.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
