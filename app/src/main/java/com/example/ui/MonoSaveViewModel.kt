@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 
 enum class MainTab {
   HOME,
+  LINKS,
   FAVORITES,
   LIBRARY,
   MORE,
@@ -180,6 +181,9 @@ class MonoSaveViewModel(application: Application) : AndroidViewModel(application
   private val _previewItem = MutableStateFlow<SavedMediaEntity?>(null)
   val previewItem: StateFlow<SavedMediaEntity?> = _previewItem.asStateFlow()
 
+  private val _pendingSharedUrl = MutableStateFlow<String?>(null)
+  val pendingSharedUrl: StateFlow<String?> = _pendingSharedUrl.asStateFlow()
+
   private val _resolverState = MutableStateFlow(ResolverUiState())
   val resolverState: StateFlow<ResolverUiState> = _resolverState.asStateFlow()
 
@@ -219,10 +223,13 @@ class MonoSaveViewModel(application: Application) : AndroidViewModel(application
     val chosen = urls.firstOrNull() ?: text.trim()
     if (chosen.isNotBlank()) {
       _linkInput.value = chosen
-      _activeTab.value = MainTab.HOME
+      _pendingSharedUrl.value = chosen
       _activeTool.value = ToolRoute.NONE
-      emitMessage("Link loaded from Share")
     }
+  }
+
+  fun dismissSharedUrlPrompt() {
+    _pendingSharedUrl.value = null
   }
 
   fun startDownloadFromInput(presetOverride: DownloadPreset? = null) {
@@ -243,12 +250,8 @@ class MonoSaveViewModel(application: Application) : AndroidViewModel(application
       _downloadState.value = DownloadState.Inspecting(rawUrl)
       runCatching { repository.inspectLink(rawUrl) }
         .onSuccess { info ->
-          if (info.streams.size <= 1) {
-            executeDownload(
-              rawUrl = info.resolvedUrl,
-              preset = userSettings.value.defaultPreset,
-              explicitStream = info.streams.firstOrNull(),
-            )
+          if (info.streams.isEmpty()) {
+            _downloadState.value = DownloadState.Error("No playable streams found for this link.")
           } else {
             _downloadState.value = DownloadState.ChoosingStream(info)
           }

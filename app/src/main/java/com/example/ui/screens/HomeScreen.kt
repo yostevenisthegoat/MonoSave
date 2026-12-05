@@ -18,7 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Assignment
+import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Pending
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -64,6 +64,7 @@ fun HomeScreen(
   monochromeThumbnails: Boolean,
   onLinkChange: (String) -> Unit,
   onDownloadClick: () -> Unit,
+  onSaveLinkClick: () -> Unit,
   onCancelDownload: () -> Unit,
   onDismissStatus: () -> Unit,
   onPasteLink: () -> Unit,
@@ -134,6 +135,7 @@ fun HomeScreen(
           linkInput = linkInput,
           onLinkChange = onLinkChange,
           onDownloadClick = onDownloadClick,
+          onSaveLinkClick = onSaveLinkClick,
           onCancelDownload = onCancelDownload,
           downloadState = downloadState,
           onDismissStatus = onDismissStatus,
@@ -155,7 +157,7 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
             MonoQuickActionTile(
-              icon = Icons.Outlined.Assignment,
+              icon = Icons.AutoMirrored.Outlined.Assignment,
               label = "Paste Link",
               onClick = onPasteLink,
               modifier = Modifier.weight(1f).testTag("quick_paste_link"),

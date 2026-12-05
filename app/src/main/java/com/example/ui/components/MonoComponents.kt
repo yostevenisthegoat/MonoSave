@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
@@ -32,6 +33,8 @@ import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
@@ -206,6 +209,7 @@ fun MonoLinkInputCard(
   linkInput: String,
   onLinkChange: (String) -> Unit,
   onDownloadClick: () -> Unit,
+  onSaveLinkClick: (() -> Unit)? = null,
   onCancelDownload: () -> Unit = {},
   downloadState: DownloadState,
   onDismissStatus: () -> Unit,
@@ -272,49 +276,89 @@ fun MonoLinkInputCard(
         downloadState is DownloadState.Inspecting ||
           downloadState is DownloadState.Downloading ||
           downloadState is DownloadState.ChoosingStream
-      Surface(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .height(52.dp)
-            .clip(RoundedCornerShape(26.dp))
-            .clickable(onClick = { if (downloadState is DownloadState.Downloading) onCancelDownload() else if (!isBusy) onDownloadClick() })
-            .testTag("download_button"),
-        shape = RoundedCornerShape(26.dp),
-        color = MonoActionButton,
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Row(
-          modifier = Modifier.fillMaxSize(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.Center,
+        Surface(
+          modifier =
+            Modifier
+              .weight(1f)
+              .height(52.dp)
+              .clip(RoundedCornerShape(26.dp))
+              .clickable(onClick = { if (downloadState is DownloadState.Downloading) onCancelDownload() else if (!isBusy) onDownloadClick() })
+              .testTag("download_button"),
+          shape = RoundedCornerShape(26.dp),
+          color = MonoActionButton,
         ) {
-          if (isBusy) {
-            CircularProgressIndicator(
-              modifier = Modifier.size(18.dp),
+          Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+          ) {
+            if (isBusy) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                color = MonoWhite,
+                strokeWidth = 2.dp,
+              )
+            } else {
+              Icon(
+                imageVector = Icons.Rounded.Download,
+                contentDescription = stringResource(R.string.cd_download_icon),
+                tint = MonoWhite,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text =
+                when (downloadState) {
+                  is DownloadState.Inspecting -> "Inspecting…"
+                  is DownloadState.Downloading -> "${downloadState.statusText} (Cancel)"
+                  else -> stringResource(R.string.download_button)
+                },
+              style = MaterialTheme.typography.titleMedium,
               color = MonoWhite,
-              strokeWidth = 2.dp,
-            )
-          } else {
-            Icon(
-              imageVector = Icons.Rounded.Download,
-              contentDescription = stringResource(R.string.cd_download_icon),
-              tint = MonoWhite,
-              modifier = Modifier.size(20.dp),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
             )
           }
-          Spacer(modifier = Modifier.width(10.dp))
-          Text(
-            text =
-              when (downloadState) {
-                is DownloadState.Inspecting -> "Inspecting link…"
-                is DownloadState.Downloading -> "${downloadState.statusText} (Tap to Cancel)"
-                else -> stringResource(R.string.download_button)
-              },
-            style = MaterialTheme.typography.titleMedium,
-            color = MonoWhite,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
+        }
+
+        if (onSaveLinkClick != null) {
+          Surface(
+            modifier =
+              Modifier
+                .height(52.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .clickable(enabled = !isBusy, onClick = onSaveLinkClick)
+                .testTag("home_save_link_button"),
+            shape = RoundedCornerShape(26.dp),
+            color = MonoCardElevated,
+            border = BorderStroke(1.dp, MonoBorder),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 16.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.Center,
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.BookmarkAdd,
+                contentDescription = "Save Link",
+                tint = MonoOffWhite,
+                modifier = Modifier.size(20.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = "Save Link",
+                style = MaterialTheme.typography.labelLarge,
+                color = MonoOffWhite,
+                maxLines = 1,
+              )
+            }
+          }
         }
       }
 
@@ -773,6 +817,7 @@ fun MonoBottomNavBar(
         val items =
           listOf(
             Triple(MainTab.HOME, stringResource(R.string.nav_home), Icons.Rounded.Home to Icons.Outlined.Home),
+            Triple(MainTab.LINKS, stringResource(R.string.nav_links), Icons.Rounded.Bookmarks to Icons.Outlined.Bookmarks),
             Triple(MainTab.FAVORITES, stringResource(R.string.nav_favorites), Icons.Rounded.Star to Icons.Outlined.StarOutline),
             Triple(MainTab.LIBRARY, stringResource(R.string.nav_library), Icons.Rounded.Folder to Icons.Outlined.Folder),
             Triple(MainTab.MORE, stringResource(R.string.nav_more), Icons.Rounded.GridView to Icons.Outlined.GridView),
@@ -795,16 +840,19 @@ fun MonoBottomNavBar(
                 imageVector = if (selected) icons.first else icons.second,
                 contentDescription = label,
                 tint = if (selected) MonoWhite else MonoMuted,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(21.dp),
               )
-              Spacer(modifier = Modifier.height(3.dp))
+              Spacer(modifier = Modifier.height(2.dp))
               Text(
                 text = label,
                 style =
                   MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    fontSize = 10.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                   ),
                 color = if (selected) MonoWhite else MonoMuted,
+                maxLines = 1,
+                softWrap = false,
               )
             }
           }

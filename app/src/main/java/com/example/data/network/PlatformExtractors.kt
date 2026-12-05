@@ -396,20 +396,19 @@ internal class PlatformExtractors(
 
     // 2. Adaptive streams (separate H.264 MP4 video + AAC M4A audio -> paired with MediaMuxer)
     val adaptive = streaming.optJSONArray("adaptiveFormats") ?: JSONArray()
-    var bestAudioUrl: String? = null
-    var bestAudioBitrate = -1
+    val audioCandidates = mutableListOf<Pair<Int, String>>()
     for (i in 0 until adaptive.length()) {
       val f = adaptive.optJSONObject(i) ?: continue
       val u = f.optString("url").takeIf { it.startsWith("http") } ?: continue
       val mime = f.optString("mimeType").lowercase()
       if (mime.startsWith("audio/mp4")) {
         val br = f.optInt("bitrate", 0)
-        if (br > bestAudioBitrate) {
-          bestAudioBitrate = br
-          bestAudioUrl = u
-        }
+        audioCandidates.add(br to u)
       }
     }
+    audioCandidates.sortByDescending { it.first }
+    val bestAudioUrl = audioCandidates.firstOrNull()?.second
+    val standardAudioUrl = audioCandidates.lastOrNull()?.takeIf { audioCandidates.size > 1 && it.second != bestAudioUrl }?.second
 
     if (bestAudioUrl != null) {
       val seenHeights = streams.map { it.height }.toMutableSet()
@@ -419,13 +418,13 @@ internal class PlatformExtractors(
         val mime = f.optString("mimeType").lowercase()
         if (mime.startsWith("video/mp4") && mime.contains("avc1")) {
           val h = f.optInt("height", 0)
-          if (h >= 720 && h !in seenHeights) {
+          if (h >= 360 && h !in seenHeights) {
             seenHeights.add(h)
             val qLabel = f.optString("qualityLabel").ifBlank { "${h}p" }
             streams.add(
               StreamOption(
                 id = "yt_mux_${f.optInt("itag", i)}",
-                label = "Video $qLabel HD (MP4)",
+                label = "Video $qLabel (MP4)",
                 url = u,
                 audioUrl = bestAudioUrl,
                 mediaType = MediaType.VIDEO,
@@ -437,16 +436,30 @@ internal class PlatformExtractors(
           }
         }
       }
+      val highKbps = (audioCandidates.first().first / 1000).takeIf { it > 0 }
       streams.add(
         StreamOption(
-          id = "yt_audio_m4a",
-          label = "Audio Track (M4A)",
+          id = "yt_audio_high",
+          label = if (highKbps != null) "High Quality Audio ${highKbps}kbps (M4A)" else "High Quality Audio (M4A)",
           url = bestAudioUrl,
           mediaType = MediaType.AUDIO,
           mimeType = "audio/mp4",
           userAgent = clientUserAgent,
         )
       )
+      if (standardAudioUrl != null) {
+        val lowKbps = (audioCandidates.last().first / 1000).takeIf { it > 0 }
+        streams.add(
+          StreamOption(
+            id = "yt_audio_std",
+            label = if (lowKbps != null) "Standard Audio ${lowKbps}kbps (M4A)" else "Standard Audio (M4A)",
+            url = standardAudioUrl,
+            mediaType = MediaType.AUDIO,
+            mimeType = "audio/mp4",
+            userAgent = clientUserAgent,
+          )
+        )
+      }
     }
 
     if (streams.isEmpty()) return null
@@ -560,18 +573,19 @@ internal class PlatformExtractors(
         val thumb = root.optString("thumbnailUrl").takeIf { it.startsWith("http") }
 
         val audioStreams = root.optJSONArray("audioStreams") ?: JSONArray()
-        var bestM4aUrl: String? = null
-        var bestM4aBitrate = -1
+        val pipedAudios = mutableListOf<Pair<Int, String>>()
         for (i in 0 until audioStreams.length()) {
           val a = audioStreams.optJSONObject(i) ?: continue
           val u = a.optString("url").takeIf { it.startsWith("http") } ?: continue
           val mime = a.optString("mimeType").lowercase()
           val br = a.optInt("bitrate", 0)
-          if (mime.contains("mp4") && br > bestM4aBitrate) {
-            bestM4aBitrate = br
-            bestM4aUrl = u
+          if (mime.contains("mp4")) {
+            pipedAudios.add(br to u)
           }
         }
+        pipedAudios.sortByDescending { it.first }
+        val bestM4aUrl = pipedAudios.firstOrNull()?.second
+        val stdM4aUrl = pipedAudios.lastOrNull()?.takeIf { pipedAudios.size > 1 && it.second != bestM4aUrl }?.second
 
         val streams = mutableListOf<StreamOption>()
         val videoStreams = root.optJSONArray("videoStreams") ?: JSONArray()
@@ -595,7 +609,7 @@ internal class PlatformExtractors(
                 height = height,
               )
             )
-          } else if (bestM4aUrl != null && height >= 480) {
+          } else if (bestM4aUrl != null && height >= 360) {
             streams.add(
               StreamOption(
                 id = "piped_mux_$i",
@@ -611,11 +625,24 @@ internal class PlatformExtractors(
         }
 
         if (bestM4aUrl != null) {
+          val highKbps = (pipedAudios.first().first / 1000).takeIf { it > 0 }
           streams.add(
             StreamOption(
-              id = "piped_audio",
-              label = "Audio Track (M4A)",
+              id = "piped_audio_high",
+              label = if (highKbps != null) "High Quality Audio ${highKbps}kbps (M4A)" else "High Quality Audio (M4A)",
               url = bestM4aUrl,
+              mediaType = MediaType.AUDIO,
+              mimeType = "audio/mp4",
+            )
+          )
+        }
+        if (stdM4aUrl != null) {
+          val lowKbps = (pipedAudios.last().first / 1000).takeIf { it > 0 }
+          streams.add(
+            StreamOption(
+              id = "piped_audio_std",
+              label = if (lowKbps != null) "Standard Audio ${lowKbps}kbps (M4A)" else "Standard Audio (M4A)",
+              url = stdM4aUrl,
               mediaType = MediaType.AUDIO,
               mimeType = "audio/mp4",
             )
@@ -714,13 +741,13 @@ internal class PlatformExtractors(
               val rawU = f.optString("url")
               val itag = f.optString("itag")
               if (rawU.isBlank() && itag.isBlank()) continue
-              val q = f.optString("qualityLabel").ifBlank { "HD" }
+              val q = f.optString("qualityLabel").ifBlank { "SD" }
               val height = q.filter { it.isDigit() }.toIntOrNull() ?: 0
-              if (height >= 720) {
+              if (height >= 360) {
                 streams.add(
                   StreamOption(
                     id = "inv_mux_$i",
-                    label = "Video $q HD (MP4)",
+                    label = "Video $q (MP4)",
                     url = toProxiedUrl(rawU, itag),
                     audioUrl = bestAudioUrl,
                     mediaType = MediaType.VIDEO,

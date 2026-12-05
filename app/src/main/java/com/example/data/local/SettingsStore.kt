@@ -21,7 +21,7 @@ enum class DownloadPreset(val label: String, val shortLabel: String, val isAudio
 
 data class UserSettings(
   val defaultPreset: DownloadPreset = DownloadPreset.BEST_MP4,
-  val askFormatBeforeDownload: Boolean = false,
+  val askFormatBeforeDownload: Boolean = true,
   val monochromeThumbnails: Boolean = true,
   val autoCheckClipboard: Boolean = false,
   val customEndpointUrl: String = "",
@@ -44,7 +44,7 @@ class SettingsStore(private val context: Context) {
         }.getOrDefault(DownloadPreset.BEST_MP4)
       UserSettings(
         defaultPreset = preset,
-        askFormatBeforeDownload = prefs[Keys.ASK_FORMAT] ?: false,
+        askFormatBeforeDownload = prefs[Keys.ASK_FORMAT] ?: true,
         monochromeThumbnails = prefs[Keys.MONOCHROME_THUMBNAILS] ?: true,
         autoCheckClipboard = prefs[Keys.AUTO_CHECK_CLIPBOARD] ?: false,
         customEndpointUrl = prefs[Keys.CUSTOM_ENDPOINT_URL] ?: "",

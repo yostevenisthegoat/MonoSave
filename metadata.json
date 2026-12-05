@@ -1,6 +1,6 @@
 {
-  "name": "Mono",
-  "description": "MonoSave — Save, organize, and process media locally with built-in link resolution and offline utilities.",
+  "name": "MonoSave",
+  "description": "MonoSave — Universal Video Downloader & Link Saver with automatic previews, collections, tags, and local library management.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

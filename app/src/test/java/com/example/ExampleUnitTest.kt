@@ -75,4 +75,67 @@ class ExampleUnitTest {
       extractors.extractYouTubeId("https://consent.youtube.com/m?continue=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DdQw4w9WgXcQ"),
     )
   }
+
+  @Test
+  fun urlNormalizer_stripsTrackingAndStandardizesForDuplicateCheck() {
+    val a =
+      com.example.data.model.UrlNormalizer.normalizeForDuplicateCheck(
+        "https://www.github.com/kotlin/kotlinx.coroutines/?utm_source=twitter&si=123"
+      )
+    val b =
+      com.example.data.model.UrlNormalizer.normalizeForDuplicateCheck(
+        "github.com/kotlin/kotlinx.coroutines"
+      )
+    assertEquals("github.com/kotlin/kotlinx.coroutines", a)
+    assertEquals(a, b)
+    assertEquals(
+      "youtube.com/watch?v=dQw4w9WgXcQ",
+      com.example.data.model.UrlNormalizer.normalizeForDuplicateCheck(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=tracking"
+      ),
+    )
+  }
+
+  @Test
+  fun domainRecognizerAndAutoCategorizer_classifyWebsitesAccurately() {
+    val gh = com.example.data.model.DomainRecognizer.recognize("https://github.com/JetBrains/compose-multiplatform")
+    assertEquals("GitHub", gh.name)
+    assertEquals("Development", gh.defaultCategory)
+
+    val reddit = com.example.data.model.DomainRecognizer.recognize("https://www.reddit.com/r/androiddev")
+    assertEquals("Reddit", reddit.name)
+    assertEquals("Community", reddit.defaultCategory)
+
+    val fb = com.example.data.model.DomainRecognizer.recognize("https://fb.watch/abc")
+    assertEquals("Facebook", fb.name)
+    assertEquals("Social", fb.defaultCategory)
+
+    assertEquals(
+      "Reading & Articles",
+      com.example.data.model.AutoCategorizer.categorize(
+        url = "https://example.org/post",
+        title = "Complete Engineering Guide",
+        description = "An in-depth article and essay on mobile architecture",
+      ),
+    )
+  }
+
+  @Test
+  fun readingStatusAndUserSettingsDefaults_matchRequirements() {
+    assertEquals(
+      com.example.data.model.ReadingStatus.READING,
+      com.example.data.model.ReadingStatus.UNREAD.next(),
+    )
+    assertEquals(
+      com.example.data.model.ReadingStatus.COMPLETED,
+      com.example.data.model.ReadingStatus.READING.next(),
+    )
+    assertEquals(
+      com.example.data.model.ReadingStatus.UNREAD,
+      com.example.data.model.ReadingStatus.COMPLETED.next(),
+    )
+
+    val defaults = com.example.data.local.UserSettings()
+    assertTrue(defaults.askFormatBeforeDownload)
+  }
 }

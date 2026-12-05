@@ -1,34 +1,88 @@
-# MonoSave (`Mono`)
+# MonoSave 1.0
 
 **Save. Organize. Access later.**
 
-A fast, clean Android video, audio, and media downloader with built-in stream inspection and local organization, styled in a high-contrast OLED monochrome interface.
+An all-in-one Android **Video & Audio Downloader** and **Universal Link Saver** styled in a high-contrast OLED monochrome interface—with zero accounts, zero ads, and zero tracking.
 
 ---
 
-## 📖 About The App
+## 🌟 Hero Features
 
-**MonoSave** (installed as **Mono** on your home screen) connects directly to live online extraction resolvers so you can save videos, audio tracks, photos, and files from your favorite platforms into a clean, distraction-free Android library—with **zero accounts**, **zero ads**, and **zero tracking**.
-
-All saved videos, audio tracks, and images remain accessible on your device with built-in playback, favorites pinning, batch management, and one-tap export to your device's Gallery or Downloads folder.
+- **Dual-Engine Media & Link Hub**: Download videos and audio tracks offline *or* save, preview, and organize web links from any app in one unified workspace.
+- **Smart Video & Audio Quality Picker**: Choose **Video (MP4: 1080p HD, 720p, 480p, 360p)** or **Audio (MP3 / M4A)** streams per link before downloading.
+- **Rich Visual Link Previews**: Automatically extracts each saved link's **title**, **thumbnail**, **description**, and **favicon**, displayed cleanly on monochrome cards.
+- **Universal Organization System**: Group saved links with **nested collections**, **tags**, **favorites**, **reading statuses**, **personal notes**, **duplicate detection**, and a **broken link checker**.
+- **Native Android Share Integration**: Share any URL directly from your browser, YouTube, Reddit, X, or social apps into MonoSave to **Save Link**, **Download Media**, or **Both**.
+- **True OLED Monochrome UI**: Pure `#000000` black background, matte charcoal cards, crisp typography (`Plus Jakarta Sans` & `Inter`), and optional grayscale thumbnails.
 
 ---
 
-## ✨ Core Features
+## 📖 About MonoSave 1.0
 
-- **OLED Monochrome Experience**: Pure black `#000000` canvas, matte charcoal cards, crisp geometric typography (`Plus Jakarta Sans` & `Inter`), and optional grayscale preview thumbnails.
-- **Online Multi-Platform Extraction**:
-  - Resolves and downloads watermark-free TikTok videos & slides, YouTube HD MP4 & audio streams, X/Twitter videos & photos, Reddit videos & galleries, Vimeo MP4s, Bilibili streams, SoundCloud tracks, Spotify previews, Instagram/Threads/Facebook/Pinterest media, and direct media links.
-  - Supports **Best Quality (MP4)**, **1080p HD**, **720p**, and **Audio Only (M4A / MP3)** quality presets, plus an optional per-link stream picker and an optional custom remote extractor endpoint in **Settings**.
-  - Registers as an Android **Share Target** (`ACTION_SEND`) so you can share links directly from other apps into MonoSave.
-- **16+ Supported Platform Profiles**: Official monochrome brand icons and quick URL templates for **TikTok, YouTube, Instagram, X, Spotify, SoundCloud, Reddit, Facebook, Pinterest, Vimeo, Twitch, Weibo, Bilibili, Threads, Tumblr**, and **Direct Media / Shortlinks**.
-- **Link & Stream Tools**:
-  - **Extract Audio**: Quickly save the audio stream from supported video or music URLs.
-  - **URL & Stream Inspector**: Traces HTTP redirects, unwraps embedded links, inspects metadata, and lists every discovered video/audio/photo stream.
-  - **Link & Snippet Scanner**: Extracts clean URLs from pasted messages or text blocks.
-  - **Diagnostics**: Verifies online connectivity, remote endpoint configuration, and local cache usage.
-- **Library, Favorites & In-App Previewer**:
-  - Filter by **All, Video, Audio, Images, or PDFs**, multi-select batch Favorite/Delete, search across titles & platforms, and play videos or audio tracks right inside the app.
+**MonoSave 1.0** brings two everyday mobile workflows together inside a single cohesive Android application:
+
+1. **Video & Audio Downloader**: Resolves streams from major media platforms and direct URLs, lets you pick exact video resolutions or audio formats, and stores everything locally with built-in playback and one-tap export to Gallery or Downloads.
+2. **Universal Link Saver**: Captures web pages, articles, repositories, threads, and videos as rich visual bookmarks backed by persistent local Room storage—so nothing you save gets lost in open browser tabs.
+
+---
+
+## ✨ Complete Features
+
+### 🎬 Video & Audio Downloader
+- **Per-Link Format & Quality Selector**: Tabbed picker separating **Video (MP4)**, **Audio (MP3 / M4A)**, and **Other** streams with bitrate and resolution tags.
+- **Download Presets**: Choose defaults in **Settings** (`Best Quality (MP4)`, `1080p HD (MP4)`, `720p (MP4)`, or `Audio Only (M4A / MP3)`).
+- **On-Device Audio Extraction & Muxing**: Automatically extracts `.m4a` audio tracks from video streams and muxes adaptive video+audio streams using Android `MediaExtractor` and `MediaMuxer`.
+- **Media Library & Built-In Previewer**: Filter saved downloads by **All, Video, Audio, Images, or PDFs**, play media in-app, multi-select for batch Favorite/Delete, and export/share anytime.
+- **Link & Stream Tools Hub**: Includes **Extract Audio**, **URL & Stream Inspector** (redirect tracing + full stream list), **Link & Snippet Scanner**, and **Diagnostics**.
+
+### 🔖 Universal Link Saver
+- **Quick Save & Android Share Target**: Paste links directly or share URLs from any Android app via `ACTION_SEND`.
+- **Automatic Link Preview**: Fetches website **title**, **description**, **thumbnail**, and **favicon** automatically, with graceful handling when metadata is unavailable.
+- **Custom Titles, Descriptions & Personal Notes**: Rename saved links, edit descriptions, and attach personal notes.
+- **Smart Views & Reading Workflow**:
+  - **Favorites**, **Recently Saved**, and **Recently Opened** (tracks open counts and timestamps).
+  - **Reading Status** tracking (`Unread` → `Reading` → `Completed`).
+  - **Archive & Trash** with one-tap restore, permanent delete, and Empty Trash.
+- **Collections, Nested Subcollections & Tags**: Create folders and sub-folders (`parentId` hierarchy with breadcrumb navigation) and assign multiple labels/tags.
+- **Smart Search, Filtering & Custom Sorting**:
+  - Search across titles, URLs, descriptions, notes, tags, domains, and categories.
+  - Filter by **Domain**, **Date Range** (`Any Time`, `Today`, `Last 7 Days`, `Last 30 Days`), **Category**, or **Tag**.
+  - Sort by **Newest Saved**, **Oldest Saved**, **Recently Opened**, **Title A–Z**, **Domain A–Z**, or **Manual Order**.
+- **Duplicate Detection & Broken Link Checker**: Prevents duplicate saves (normalizing tracking parameters like `utm_*`, `si`, `fbclid`) and checks individual or all links for HTTP reachability.
+- **Automatic Categorization & Domain Recognition**: Automatically identifies well-known websites and suggests categories (`Video & Media`, `Development`, `Reading & Articles`, `Social`, `Audio & Music`, `Research & Docs`, `Design & Inspiration`, `Community`, `Shopping`, `General`).
+- **Bulk Actions**: Multi-select links to bulk Favorite, Move to Collection, Add Tag, Set Reading Status, Archive/Restore, or Trash/Delete.
+
+---
+
+## 📱 Supported Apps & Platforms
+
+### Video & Audio Downloader Supported Apps (16 Platforms + Direct URLs)
+
+| App / Platform | Supported Domains | Supported Media |
+| :--- | :--- | :--- |
+| **TikTok** | `tiktok.com`, `vm.tiktok.com`, `vt.tiktok.com` | Watermark-free HD video, photo slides & audio |
+| **YouTube** | `youtube.com`, `youtu.be`, `music.youtube.com` | 1080p / 720p / 480p / 360p MP4 video & M4A / MP3 audio |
+| **Instagram** | `instagram.com`, `instagr.am` | Reels, videos & photos |
+| **X (Twitter)** | `x.com`, `twitter.com`, `t.co` | High-bitrate MP4 videos, GIFs & images |
+| **Spotify** | `open.spotify.com`, `spotify.link` | Track audio previews & cover artwork |
+| **SoundCloud** | `soundcloud.com`, `on.soundcloud.com` | Direct MP3/audio tracks & artwork |
+| **Reddit** | `reddit.com`, `redd.it`, `v.redd.it`, `i.redd.it` | Muxed MP4 video + audio & gallery images |
+| **Facebook** | `facebook.com`, `fb.watch`, `fb.com` | Reels & public HD/SD videos |
+| **Pinterest** | `pinterest.com`, `pin.it` | Video pins & full-resolution images |
+| **Vimeo** | `vimeo.com`, `player.vimeo.com` | HD progressive MP4 video & audio |
+| **Twitch** | `twitch.tv`, `clips.twitch.tv` | Clips & public media streams |
+| **Weibo** | `weibo.com`, `weibo.cn`, `m.weibo.cn` | Post videos & photo streams |
+| **Bilibili** | `bilibili.com`, `b23.tv` | Direct MP4 video & audio streams |
+| **Threads** | `threads.net`, `threads.com` | Public video & photo posts |
+| **Tumblr** | `tumblr.com` | Video & image posts |
+| **Direct Media & Shortlinks** | `bit.ly`, `tinyurl.com`, any direct URL | Unwraps shortlinks & saves `.mp4`, `.mp3`, `.png`, `.jpg`, `.pdf` |
+
+### Universal Link Saver Supported Apps & Sites
+Works with **any valid web URL (`http://` / `https://`)**, with dedicated automatic site recognition & categorization for:
+- **Social & Video**: YouTube, TikTok, Instagram, X, Facebook, Reddit, Threads, LinkedIn, Twitch, Vimeo, Weibo, Bilibili, Tumblr
+- **Developer & Docs**: GitHub, Gist, Stack Overflow, Android Developers, Kotlin, Wikipedia, arXiv, Google Scholar, Notion, Google Docs
+- **Reading & Design**: Medium, Substack, Dev.to, Hashnode, Pinterest, Figma, Dribbble, Behance
+- **Audio & Shopping**: Spotify, SoundCloud, Amazon, eBay, Etsy, plus any general web article or bookmark
 
 ---
 
@@ -40,7 +94,7 @@ All saved videos, audio tracks, and images remain accessible on your device with
 4. If prompted, enable **Install Unknown Apps**:
    - Open **Settings → Apps → Special app access → Install unknown apps** (or tap **Settings** directly on the prompt).
    - Select your browser or file manager and toggle **Allow from this source** on.
-5. Tap **Install** and launch **Mono** from your app drawer.
+5. Tap **Install** and launch **MonoSave** from your app drawer.
 
 ---
 
@@ -48,8 +102,8 @@ All saved videos, audio tracks, and images remain accessible on your device with
 
 - **Minimum Android Version**: Android 7.0 (API 24)
 - **Target Android SDK**: Android 16 (API 36)
-- **Language & UI**: Kotlin, Jetpack Compose, Material Design 3, Edge-to-Edge WindowInsets
-- **Storage & Sharing**: Room (`KSP`), Preferences DataStore, Android `MediaStore` & `FileProvider`
+- **Language & UI**: Kotlin, Jetpack Compose, Material Design 3, Edge-to-Edge `WindowInsets`
+- **Storage & Sharing**: Room (`KSP`, Schema v2 with automatic migration), Preferences DataStore, Android `MediaStore` & `FileProvider`
 - **Networking & Media**: OkHttp, Coil, Android `MediaExtractor` / `MediaMuxer`, `MediaMetadataRetriever`, `VideoView` / `MediaPlayer`
 - **Build Toolchain**: Android Gradle Plugin `9.1.1`, Gradle `9.3.1`, Temurin JDK `17`
 

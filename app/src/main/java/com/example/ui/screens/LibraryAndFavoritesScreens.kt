@@ -34,6 +34,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +62,7 @@ import com.example.ui.theme.MonoWhite
 @Composable
 fun FavoritesScreen(
   favorites: List<SavedMediaEntity>,
+  favoriteLinks: List<com.example.data.model.SavedLinkEntity> = emptyList(),
   monochromeThumbnails: Boolean,
   onOpenSearch: () -> Unit,
   onOpenItem: (SavedMediaEntity) -> Unit,
@@ -65,7 +70,16 @@ fun FavoritesScreen(
   onExportItem: (SavedMediaEntity) -> Unit,
   onShareItem: (SavedMediaEntity) -> Unit,
   onDeleteItem: (SavedMediaEntity) -> Unit,
+  onOpenLink: (com.example.data.model.SavedLinkEntity) -> Unit = {},
+  onToggleLinkFavorite: (Long) -> Unit = {},
 ) {
+  var segment by remember { mutableIntStateOf(0) }
+  val showMedia = segment == 0 || segment == 1
+  val showLinks = segment == 0 || segment == 2
+  val visibleMedia = if (showMedia) favorites else emptyList()
+  val visibleLinks = if (showLinks) favoriteLinks else emptyList()
+  val totalCount = favorites.size + favoriteLinks.size
+
   Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     LazyColumn(
       modifier = Modifier.fillMaxSize().widthIn(max = 680.dp),
@@ -85,7 +99,7 @@ fun FavoritesScreen(
               color = MonoWhite,
             )
             Text(
-              text = "${favorites.size} pinned saves",
+              text = "$totalCount pinned (${favorites.size} media • ${favoriteLinks.size} links)",
               style = MaterialTheme.typography.bodyMedium,
               color = MonoMuted,
             )
@@ -99,7 +113,28 @@ fun FavoritesScreen(
         }
       }
 
-      if (favorites.isEmpty()) {
+      item {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          listOf("All ($totalCount)", "Media (${favorites.size})", "Links (${favoriteLinks.size})").forEachIndexed { idx, label ->
+            val sel = segment == idx
+            Surface(
+              modifier = Modifier.clip(RoundedCornerShape(18.dp)).clickable { segment = idx },
+              shape = RoundedCornerShape(18.dp),
+              color = if (sel) MonoWhite else MonoCard,
+              border = BorderStroke(1.dp, if (sel) MonoWhite else MonoBorder),
+            ) {
+              Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (sel) MonoBlack else MonoMuted,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+              )
+            }
+          }
+        }
+      }
+
+      if (visibleMedia.isEmpty() && visibleLinks.isEmpty()) {
         item {
           Surface(
             modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -125,7 +160,7 @@ fun FavoritesScreen(
               )
               Spacer(modifier = Modifier.height(4.dp))
               Text(
-                text = stringResource(R.string.empty_favorites_subtitle),
+                text = "Star any downloaded video, audio file, or saved link to pin it here for quick access.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MonoMuted,
                 textAlign = TextAlign.Center,
@@ -134,16 +169,43 @@ fun FavoritesScreen(
           }
         }
       } else {
-        items(favorites, key = { it.id }) { item ->
-          MonoSavedMediaRow(
-            item = item,
-            monochromeThumbnails = monochromeThumbnails,
-            onClick = { onOpenItem(item) },
-            onToggleFavorite = { onToggleFavorite(item.id) },
-            onExport = { onExportItem(item) },
-            onShare = { onShareItem(item) },
-            onDelete = { onDeleteItem(item) },
-          )
+        if (visibleMedia.isNotEmpty()) {
+          items(visibleMedia, key = { "fav_m_${it.id}" }) { item ->
+            MonoSavedMediaRow(
+              item = item,
+              monochromeThumbnails = monochromeThumbnails,
+              onClick = { onOpenItem(item) },
+              onToggleFavorite = { onToggleFavorite(item.id) },
+              onExport = { onExportItem(item) },
+              onShare = { onShareItem(item) },
+              onDelete = { onDeleteItem(item) },
+            )
+          }
+        }
+        if (visibleLinks.isNotEmpty()) {
+          items(visibleLinks, key = { "fav_l_${it.id}" }) { link ->
+            Surface(
+              modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable { onOpenLink(link) },
+              shape = RoundedCornerShape(18.dp),
+              color = MonoCard,
+              border = BorderStroke(1.dp, MonoBorder),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                  Text("${link.platformName} • ${link.category}", style = MaterialTheme.typography.labelSmall, color = MonoMuted)
+                  Text(link.title, style = MaterialTheme.typography.titleMedium, color = MonoWhite, maxLines = 1)
+                  Text(link.description.ifBlank { link.url }, style = MaterialTheme.typography.bodyMedium, color = MonoMuted, maxLines = 1)
+                }
+                IconButton(onClick = { onToggleLinkFavorite(link.id) }) {
+                  Icon(Icons.Rounded.Star, contentDescription = "Unfavorite link", tint = MonoWhite)
+                }
+              }
+            }
+          }
         }
       }
     }

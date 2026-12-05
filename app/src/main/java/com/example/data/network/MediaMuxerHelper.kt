@@ -51,6 +51,31 @@ object MediaMuxerHelper {
     }
   }
 
+  fun extractAudioTrack(mediaFile: File, outputFile: File): Boolean {
+    var extractor: MediaExtractor? = null
+    var muxer: MediaMuxer? = null
+    return try {
+      extractor = MediaExtractor().apply { setDataSource(mediaFile.absolutePath) }
+      val audioTrackIdx = findTrackIndex(extractor, "audio/")
+      if (audioTrackIdx < 0) return false
+      extractor.selectTrack(audioTrackIdx)
+      val audioFormat = extractor.getTrackFormat(audioTrackIdx)
+      outputFile.parentFile?.mkdirs()
+      muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+      val outIdx = muxer.addTrack(audioFormat)
+      muxer.start()
+      copyTrackSamples(extractor, muxer, outIdx, audioFormat)
+      muxer.stop()
+      outputFile.exists() && outputFile.length() > 0L
+    } catch (_: Throwable) {
+      runCatching { outputFile.delete() }
+      false
+    } finally {
+      runCatching { muxer?.release() }
+      runCatching { extractor?.release() }
+    }
+  }
+
   private fun findTrackIndex(extractor: MediaExtractor, mimePrefix: String): Int {
     for (i in 0 until extractor.trackCount) {
       val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()

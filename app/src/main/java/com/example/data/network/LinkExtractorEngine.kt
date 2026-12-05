@@ -26,6 +26,7 @@ data class StreamOption(
   val height: Int = 0,
   val referer: String? = null,
   val userAgent: String? = null,
+  val extractAudioFromVideo: Boolean = false,
 )
 
 data class InspectedMediaInfo(
@@ -197,6 +198,28 @@ class LinkExtractorEngine {
         )
       }
 
+      val enrichedStreams =
+        buildList {
+          addAll(payload.streams)
+          val hasAudio = payload.streams.any { it.mediaType == MediaType.AUDIO }
+          val bestVideo = payload.streams.filter { it.mediaType == MediaType.VIDEO }.maxByOrNull { it.height }
+          if (!hasAudio && bestVideo != null) {
+            val directAudio = bestVideo.audioUrl
+            add(
+              StreamOption(
+                id = "extracted_audio_m4a",
+                label = "Audio Track (M4A)",
+                url = directAudio ?: bestVideo.url,
+                mediaType = MediaType.AUDIO,
+                mimeType = "audio/mp4",
+                referer = bestVideo.referer,
+                userAgent = bestVideo.userAgent,
+                extractAudioFromVideo = (directAudio == null),
+              )
+            )
+          }
+        }
+
       InspectedMediaInfo(
         originalUrl = normalized,
         resolvedUrl = finalUrl,
@@ -207,7 +230,7 @@ class LinkExtractorEngine {
         uploader = payload.uploader,
         durationSeconds = payload.durationSeconds,
         thumbnailUrl = payload.thumbnailUrl,
-        streams = payload.streams,
+        streams = enrichedStreams,
       )
     }
 
@@ -297,7 +320,24 @@ class LinkExtractorEngine {
     processId: String,
     onProgress: (Int, String) -> Unit,
   ) {
-    if (selected.audioUrl != null && selected.mediaType == MediaType.VIDEO) {
+    if (selected.extractAudioFromVideo && selected.mediaType == MediaType.AUDIO) {
+      val tempVid = File(outputDir, ".tmp_av_${System.currentTimeMillis()}.mp4")
+      try {
+        onProgress(10, "Downloading source stream…")
+        downloadUrlToFile(selected.url, tempVid, selected.referer, selected.userAgent, processId) { pct ->
+          onProgress(10 + (pct * 75 / 100), "Downloading stream $pct%")
+        }
+        if (processId in cancelledIds) throw InterruptedException("Download cancelled")
+
+        onProgress(90, "Extracting audio track…")
+        val extracted = MediaMuxerHelper.extractAudioTrack(tempVid, finalFile)
+        if (!extracted) {
+          throw IllegalStateException("This video does not contain an extractable AAC audio track")
+        }
+      } finally {
+        runCatching { tempVid.delete() }
+      }
+    } else if (selected.audioUrl != null && selected.mediaType == MediaType.VIDEO) {
       val tempVid = File(outputDir, ".tmp_v_${System.currentTimeMillis()}.mp4")
       val tempAud = File(outputDir, ".tmp_a_${System.currentTimeMillis()}.m4a")
       try {

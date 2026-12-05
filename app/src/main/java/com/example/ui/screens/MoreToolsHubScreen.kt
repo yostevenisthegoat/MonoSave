@@ -21,8 +21,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
@@ -62,9 +64,27 @@ fun MoreToolsHubScreen(
   onOpenScan: () -> Unit,
   onOpenAllPlatforms: () -> Unit,
   onOpenSettings: () -> Unit,
+  onOpenLinkSaver: () -> Unit = {},
+  onRunBrokenLinkScan: () -> Unit = {},
 ) {
   val entries =
     listOf(
+      ToolHubEntry(
+        title = "Link Saver & Collections",
+        subtitle = "Save web links with auto-previews, folders, tags, notes & status",
+        badge = "Links",
+        icon = Icons.Rounded.Bookmarks,
+        tag = "tool_link_saver",
+        onClick = onOpenLinkSaver,
+      ),
+      ToolHubEntry(
+        title = "Broken Link Checker",
+        subtitle = "Scan saved links for 404 errors or unreachable URLs",
+        badge = "Health",
+        icon = Icons.Rounded.NetworkCheck,
+        tag = "tool_broken_links",
+        onClick = onRunBrokenLinkScan,
+      ),
       ToolHubEntry(
         title = "Extract Audio",
         subtitle = "Save audio tracks directly from supported video and music links",

@@ -110,6 +110,7 @@ import kotlinx.coroutines.withContext
 fun SearchModalSheet(
   query: String,
   results: List<SavedMediaEntity>,
+  linkResults: List<com.example.data.model.SavedLinkEntity> = emptyList(),
   monochromeThumbnails: Boolean,
   onQueryChange: (String) -> Unit,
   onDismiss: () -> Unit,
@@ -118,6 +119,7 @@ fun SearchModalSheet(
   onExportItem: (SavedMediaEntity) -> Unit,
   onShareItem: (SavedMediaEntity) -> Unit,
   onDeleteItem: (SavedMediaEntity) -> Unit,
+  onOpenSavedLink: (com.example.data.model.SavedLinkEntity) -> Unit = {},
 ) {
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -125,36 +127,79 @@ fun SearchModalSheet(
     contentColor = MonoWhite,
   ) {
     Column(modifier = Modifier.fillMaxWidth().heightIn(min = 380.dp, max = 620.dp).padding(16.dp)) {
-      Text("Search Library", style = MaterialTheme.typography.titleLarge, color = MonoWhite)
+      Text("Search MonoSave", style = MaterialTheme.typography.titleLarge, color = MonoWhite)
       Spacer(modifier = Modifier.height(12.dp))
       OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
-        placeholder = { Text("Filter by filename or platform…") },
+        placeholder = { Text("Filter media, saved links, notes, or tags…") },
         singleLine = true,
         colors = monoTextFieldColors(),
         modifier = Modifier.fillMaxWidth().testTag("search_sheet_input"),
       )
       Spacer(modifier = Modifier.height(14.dp))
-      if (results.isEmpty()) {
+      if (results.isEmpty() && linkResults.isEmpty()) {
         Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-          Text("No matching saved items.", color = MonoMuted, style = MaterialTheme.typography.bodyMedium)
+          Text("No matching media or saved links.", color = MonoMuted, style = MaterialTheme.typography.bodyMedium)
         }
       } else {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          items(results, key = { it.id }) { item ->
-            MonoSavedMediaRow(
-              item = item,
-              monochromeThumbnails = monochromeThumbnails,
-              onClick = {
-                onDismiss()
-                onOpenItem(item)
-              },
-              onToggleFavorite = { onToggleFavorite(item.id) },
-              onExport = { onExportItem(item) },
-              onShare = { onShareItem(item) },
-              onDelete = { onDeleteItem(item) },
-            )
+          if (results.isNotEmpty()) {
+            item {
+              Text("Downloaded Media (${results.size})", style = MaterialTheme.typography.labelLarge, color = MonoMuted)
+            }
+            items(results, key = { "m_${it.id}" }) { item ->
+              MonoSavedMediaRow(
+                item = item,
+                monochromeThumbnails = monochromeThumbnails,
+                onClick = {
+                  onDismiss()
+                  onOpenItem(item)
+                },
+                onToggleFavorite = { onToggleFavorite(item.id) },
+                onExport = { onExportItem(item) },
+                onShare = { onShareItem(item) },
+                onDelete = { onDeleteItem(item) },
+              )
+            }
+          }
+          if (linkResults.isNotEmpty()) {
+            item {
+              Text("Saved Links (${linkResults.size})", style = MaterialTheme.typography.labelLarge, color = MonoMuted)
+            }
+            items(linkResults, key = { "l_${it.id}" }) { link ->
+              Surface(
+                modifier =
+                  Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable {
+                      onDismiss()
+                      onOpenSavedLink(link)
+                    },
+                shape = RoundedCornerShape(16.dp),
+                color = MonoCardElevated,
+                border = BorderStroke(1.dp, MonoBorder),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(12.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(Icons.Rounded.Link, contentDescription = null, tint = MonoWhite, modifier = Modifier.size(20.dp))
+                  Spacer(modifier = Modifier.width(10.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(link.title, style = MaterialTheme.typography.titleMedium, color = MonoWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                      text = "${link.platformName} • ${link.description.ifBlank { link.url }}",
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = MonoMuted,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -627,13 +672,29 @@ fun FormatStreamDialog(
   onSelectStream: (StreamOption) -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val videoStreams = remember(info.streams) { info.streams.filter { it.mediaType == MediaType.VIDEO } }
+  val audioStreams = remember(info.streams) { info.streams.filter { it.mediaType == MediaType.AUDIO } }
+  val otherStreams = remember(info.streams) {
+    info.streams.filter { it.mediaType != MediaType.VIDEO && it.mediaType != MediaType.AUDIO }
+  }
+
+  val availableTabs =
+    buildList {
+      if (videoStreams.isNotEmpty()) add("Video (MP4)" to videoStreams)
+      if (audioStreams.isNotEmpty()) add("Audio (MP3/M4A)" to audioStreams)
+      if (otherStreams.isNotEmpty()) add("Other" to otherStreams)
+    }
+  var selectedTabIndex by remember(info.resolvedUrl) { mutableIntStateOf(0) }
+  val safeIndex = selectedTabIndex.coerceIn(0, (availableTabs.size - 1).coerceAtLeast(0))
+  val activeList = availableTabs.getOrNull(safeIndex)?.second ?: info.streams
+
   AlertDialog(
     onDismissRequest = onDismiss,
     containerColor = MonoCard,
-    title = { Text("Choose Stream (${info.platform})", color = MonoWhite) },
+    title = { Text("Format & Quality (${info.platform})", color = MonoWhite) },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(info.title, style = MaterialTheme.typography.bodyMedium, color = MonoOffWhite, maxLines = 2)
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(info.title, style = MaterialTheme.typography.bodyMedium, color = MonoOffWhite, maxLines = 2, overflow = TextOverflow.Ellipsis)
         val metaLine =
           listOfNotNull(
             info.uploader?.takeIf { it.isNotBlank() },
@@ -642,27 +703,65 @@ fun FormatStreamDialog(
         if (metaLine.isNotEmpty()) {
           Text(metaLine, style = MaterialTheme.typography.bodyMedium, color = MonoMuted)
         }
-        Spacer(modifier = Modifier.height(4.dp))
-        info.streams.forEach { stream ->
-          Surface(
-            modifier =
-              Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .clickable { onSelectStream(stream) },
-            shape = RoundedCornerShape(14.dp),
-            color = MonoCardElevated,
-          ) {
-            Row(
-              modifier = Modifier.padding(12.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text(stream.label, style = MaterialTheme.typography.titleMedium, color = MonoWhite)
-                Text(stream.mimeType, style = MaterialTheme.typography.bodyMedium, color = MonoMuted)
+        if (availableTabs.size > 1) {
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            availableTabs.forEachIndexed { idx, (label, list) ->
+              val sel = idx == safeIndex
+              Surface(
+                modifier =
+                  Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { selectedTabIndex = idx }
+                    .testTag("format_tab_$idx"),
+                shape = RoundedCornerShape(14.dp),
+                color = if (sel) MonoWhite else MonoCardElevated,
+                border = BorderStroke(1.dp, if (sel) MonoWhite else MonoBorder),
+              ) {
+                Text(
+                  text = "$label (${list.size})",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = if (sel) MonoBlack else MonoOffWhite,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                )
               }
-              Icon(Icons.Rounded.Download, contentDescription = "Download ${stream.label}", tint = MonoWhite)
+            }
+          }
+        }
+        LazyColumn(modifier = Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          items(activeList, key = { it.id }) { stream ->
+            val badgeText =
+              when {
+                stream.mimeType.contains("mpeg") -> "MP3"
+                stream.mediaType == MediaType.AUDIO -> "M4A"
+                stream.height > 0 -> "${stream.height}p MP4"
+                else -> stream.mediaType.label
+              }
+            Surface(
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(14.dp))
+                  .clickable { onSelectStream(stream) }
+                  .testTag("stream_option_${stream.id}"),
+              shape = RoundedCornerShape(14.dp),
+              color = MonoCardElevated,
+              border = BorderStroke(1.dp, MonoBorder),
+            ) {
+              Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(stream.label, style = MaterialTheme.typography.titleMedium, color = MonoWhite)
+                  Text("$badgeText • ${stream.mimeType}", style = MaterialTheme.typography.bodyMedium, color = MonoMuted)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(Icons.Rounded.Download, contentDescription = "Download ${stream.label}", tint = MonoWhite)
+              }
             }
           }
         }

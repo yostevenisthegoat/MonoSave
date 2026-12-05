@@ -1,9 +1,11 @@
 package com.example
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -20,10 +22,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
@@ -42,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,25 +54,36 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.DownloadPreset
+import com.example.data.model.LinkLifecycleStatus
+import com.example.data.model.SavedLinkEntity
 import com.example.ui.DownloadState
+import com.example.ui.LinkSaverViewModel
 import com.example.ui.MainTab
 import com.example.ui.MonoSaveViewModel
 import com.example.ui.ToolRoute
 import com.example.ui.components.MonoBottomNavBar
 import com.example.ui.screens.AllPlatformsSheet
 import com.example.ui.screens.AllQuickActionsSheet
+import com.example.ui.screens.BulkMoveCollectionDialog
+import com.example.ui.screens.BulkReadingStatusDialog
+import com.example.ui.screens.BulkTagDialog
+import com.example.ui.screens.CollectionsManagerSheet
 import com.example.ui.screens.DiagnosticsScreen
+import com.example.ui.screens.DuplicateLinkDialog
 import com.example.ui.screens.ExtractAudioDialog
 import com.example.ui.screens.FavoritesScreen
 import com.example.ui.screens.FormatStreamDialog
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.LinkDetailAndEditSheet
+import com.example.ui.screens.LinksScreen
 import com.example.ui.screens.MediaPreviewDialog
 import com.example.ui.screens.MoreToolsHubScreen
 import com.example.ui.screens.PlatformDetailDialog
 import com.example.ui.screens.ScanExtractorSheet
 import com.example.ui.screens.SearchModalSheet
 import com.example.ui.screens.SettingsModalSheet
+import com.example.ui.screens.ShareIntakeDialog
 import com.example.ui.screens.TypeLinkDialog
 import com.example.ui.screens.UrlResolverScreen
 import com.example.ui.theme.MonoBlack
@@ -76,9 +92,11 @@ import com.example.ui.theme.MonoCardElevated
 import com.example.ui.theme.MonoMuted
 import com.example.ui.theme.MonoSaveTheme
 import com.example.ui.theme.MonoWhite
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
   private val viewModel: MonoSaveViewModel by viewModels()
+  private val linkSaverViewModel: LinkSaverViewModel by viewModels()
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge(
@@ -89,7 +107,7 @@ class MainActivity : ComponentActivity() {
     handleShareIntent(intent)
     setContent {
       MonoSaveTheme {
-        MonoSaveApp(viewModel = viewModel)
+        MonoSaveApp(viewModel = viewModel, linkViewModel = linkSaverViewModel)
       }
     }
   }
@@ -110,10 +128,17 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun MonoSaveApp(viewModel: MonoSaveViewModel) {
+fun MonoSaveApp(
+  viewModel: MonoSaveViewModel,
+  linkViewModel: LinkSaverViewModel,
+) {
   val context = LocalContext.current
+  val scope = rememberCoroutineScope()
   val snackbarHostState = remember { SnackbarHostState() }
   var showExtractAudioDialog by remember { mutableStateOf(false) }
+  var showBulkMoveDialog by remember { mutableStateOf(false) }
+  var showBulkTagDialog by remember { mutableStateOf(false) }
+  var showBulkStatusDialog by remember { mutableStateOf(false) }
 
   val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
   val activeTool by viewModel.activeTool.collectAsStateWithLifecycle()
@@ -136,13 +161,35 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
   val showScanSheet by viewModel.showScanSheet.collectAsStateWithLifecycle()
   val selectedPlatformSheet by viewModel.selectedPlatformSheet.collectAsStateWithLifecycle()
   val previewItem by viewModel.previewItem.collectAsStateWithLifecycle()
+  val pendingSharedUrl by viewModel.pendingSharedUrl.collectAsStateWithLifecycle()
 
   val resolverState by viewModel.resolverState.collectAsStateWithLifecycle()
   val diagnosticsState by viewModel.diagnosticsState.collectAsStateWithLifecycle()
 
+  // Link Saver state
+  val quickLinkInput by linkViewModel.quickLinkInput.collectAsStateWithLifecycle()
+  val isSavingLink by linkViewModel.isSaving.collectAsStateWithLifecycle()
+  val saveLinkError by linkViewModel.saveError.collectAsStateWithLifecycle()
+  val allSavedLinks by linkViewModel.allLinks.collectAsStateWithLifecycle()
+  val filteredLinks by linkViewModel.filteredLinks.collectAsStateWithLifecycle()
+  val favoriteLinks by linkViewModel.favoriteLinks.collectAsStateWithLifecycle()
+  val collections by linkViewModel.collections.collectAsStateWithLifecycle()
+  val linkFilterState by linkViewModel.filterState.collectAsStateWithLifecycle()
+  val availableDomains by linkViewModel.availableDomains.collectAsStateWithLifecycle()
+  val availableCategories by linkViewModel.availableCategories.collectAsStateWithLifecycle()
+  val availableTags by linkViewModel.availableTags.collectAsStateWithLifecycle()
+  val selectedLinkIds by linkViewModel.selectedLinkIds.collectAsStateWithLifecycle()
+  val editingLink by linkViewModel.editingLink.collectAsStateWithLifecycle()
+  val duplicatePrompt by linkViewModel.duplicatePrompt.collectAsStateWithLifecycle()
+  val showCollectionsManager by linkViewModel.showCollectionsManager.collectAsStateWithLifecycle()
+  val healthScanState by linkViewModel.healthScanState.collectAsStateWithLifecycle()
+
   LaunchedEffect(Unit) {
-    viewModel.messages.collect { msg ->
-      snackbarHostState.showSnackbar(msg)
+    launch {
+      viewModel.messages.collect { msg -> snackbarHostState.showSnackbar(msg) }
+    }
+    launch {
+      linkViewModel.messages.collect { msg -> snackbarHostState.showSnackbar(msg) }
     }
   }
 
@@ -168,11 +215,44 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
     }
   }
 
+  val openLinkInBrowser: (SavedLinkEntity) -> Unit = { link ->
+    linkViewModel.markOpened(link)
+    runCatching {
+      context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.url)))
+    }.onFailure {
+      scope.launch { snackbarHostState.showSnackbar("No browser available to open link") }
+    }
+  }
+
+  val copyLinkUrl: (SavedLinkEntity) -> Unit = { link ->
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    cm?.setPrimaryClip(ClipData.newPlainText(link.title, link.url))
+    scope.launch { snackbarHostState.showSnackbar("Copied URL") }
+  }
+
+  val shareLinkUrl: (SavedLinkEntity) -> Unit = { link ->
+    val intent =
+      Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, link.title)
+        putExtra(Intent.EXTRA_TEXT, link.url)
+      }
+    context.startActivity(Intent.createChooser(intent, "Share ${link.title}"))
+  }
+
   val pasteFromClipboard: () -> Unit = {
     val clip = readClipboardText(context)
     if (!clip.isNullOrBlank()) {
       val urls = viewModel.extractUrlsFromScannedText(clip)
       viewModel.updateLinkInput(urls.firstOrNull() ?: clip.trim())
+    }
+  }
+
+  val pasteIntoLinkSaver: () -> Unit = {
+    val clip = readClipboardText(context)
+    if (!clip.isNullOrBlank()) {
+      val urls = viewModel.extractUrlsFromScannedText(clip)
+      linkViewModel.updateQuickLinkInput(urls.firstOrNull() ?: clip.trim())
     }
   }
 
@@ -225,6 +305,7 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
                   val railItems =
                     listOf(
                       Triple(MainTab.HOME, "Home", Icons.Rounded.Home to Icons.Outlined.Home),
+                      Triple(MainTab.LINKS, "Links", Icons.Rounded.Bookmarks to Icons.Outlined.Bookmarks),
                       Triple(MainTab.FAVORITES, "Favorites", Icons.Rounded.Star to Icons.Outlined.StarOutline),
                       Triple(MainTab.LIBRARY, "Library", Icons.Rounded.Folder to Icons.Outlined.Folder),
                       Triple(MainTab.MORE, "More", Icons.Rounded.GridView to Icons.Outlined.GridView),
@@ -264,6 +345,14 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
                       monochromeThumbnails = settings.monochromeThumbnails,
                       onLinkChange = viewModel::updateLinkInput,
                       onDownloadClick = { viewModel.startDownloadFromInput() },
+                      onSaveLinkClick = {
+                        if (linkInput.isBlank()) {
+                          viewModel.selectTab(MainTab.LINKS)
+                        } else {
+                          linkViewModel.saveLink(rawUrl = linkInput)
+                          viewModel.selectTab(MainTab.LINKS)
+                        }
+                      },
                       onCancelDownload = viewModel::cancelActiveDownload,
                       onDismissStatus = viewModel::dismissDownloadState,
                       onPasteLink = pasteFromClipboard,
@@ -283,9 +372,77 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
                       onDeleteItem = viewModel::deleteItem,
                     )
                   }
+                  MainTab.LINKS -> {
+                    LinksScreen(
+                      quickInput = quickLinkInput,
+                      isSaving = isSavingLink,
+                      saveError = saveLinkError,
+                      links = filteredLinks,
+                      collections = collections,
+                      filterState = linkFilterState,
+                      availableDomains = availableDomains,
+                      availableCategories = availableCategories,
+                      availableTags = availableTags,
+                      selectedIds = selectedLinkIds,
+                      healthScan = healthScanState,
+                      monochromeThumbnails = settings.monochromeThumbnails,
+                      onQuickInputChange = linkViewModel::updateQuickLinkInput,
+                      onPasteUrl = pasteIntoLinkSaver,
+                      onSaveLinkClick = { linkViewModel.saveLink() },
+                      onDismissError = linkViewModel::dismissSaveError,
+                      onQueryChange = linkViewModel::setSearchQuery,
+                      onSmartViewSelected = linkViewModel::setSmartView,
+                      onSortSelected = linkViewModel::setSortOption,
+                      onDateFilterSelected = linkViewModel::setDateFilter,
+                      onDomainFilterSelected = linkViewModel::setDomainFilter,
+                      onCategoryFilterSelected = linkViewModel::setCategoryFilter,
+                      onTagFilterSelected = linkViewModel::setTagFilter,
+                      onCollectionSelected = linkViewModel::setCollectionFilter,
+                      onClearFilters = linkViewModel::clearAllFilters,
+                      onOpenCollectionsManager = { linkViewModel.setShowCollectionsManager(true) },
+                      onRunBrokenLinkScan = linkViewModel::runBrokenLinkScan,
+                      onEmptyTrash = linkViewModel::emptyTrash,
+                      onToggleSelect = linkViewModel::toggleSelection,
+                      onSelectAllVisible = linkViewModel::selectAllVisible,
+                      onClearSelection = linkViewModel::clearSelection,
+                      onBulkFavorite = { linkViewModel.bulkFavorite(true) },
+                      onBulkMoveCollection = { showBulkMoveDialog = true },
+                      onBulkAddTag = { showBulkTagDialog = true },
+                      onBulkReadingStatus = { showBulkStatusDialog = true },
+                      onBulkArchiveOrRestore = {
+                        if (linkFilterState.smartView == com.example.data.model.LinkSmartView.ARCHIVE ||
+                          linkFilterState.smartView == com.example.data.model.LinkSmartView.TRASH
+                        ) {
+                          linkViewModel.bulkRestore()
+                        } else {
+                          linkViewModel.bulkArchive()
+                        }
+                      },
+                      onBulkTrashOrDelete = linkViewModel::bulkTrashOrDelete,
+                      onOpenCard = linkViewModel::openEditor,
+                      onOpenInBrowser = openLinkInBrowser,
+                      onCopyUrl = copyLinkUrl,
+                      onShareUrl = shareLinkUrl,
+                      onToggleFavorite = { linkViewModel.toggleFavorite(it.id) },
+                      onCycleReadingStatus = linkViewModel::cycleReadingStatus,
+                      onCheckSingleLink = linkViewModel::checkSingleLink,
+                      onRefreshPreview = linkViewModel::refreshLinkPreview,
+                      onDownloadMediaFromLink = { link ->
+                        viewModel.updateLinkInput(link.url)
+                        viewModel.selectTab(MainTab.HOME)
+                        viewModel.startDownloadFromInput()
+                      },
+                      onArchiveLink = linkViewModel::archiveLink,
+                      onRestoreLink = linkViewModel::restoreLink,
+                      onTrashLink = linkViewModel::moveToTrash,
+                      onDeleteForever = linkViewModel::deletePermanently,
+                      onMoveManual = linkViewModel::moveLinkManually,
+                    )
+                  }
                   MainTab.FAVORITES -> {
                     FavoritesScreen(
                       favorites = favoriteSaves,
+                      favoriteLinks = favoriteLinks,
                       monochromeThumbnails = settings.monochromeThumbnails,
                       onOpenSearch = { viewModel.setShowSearch(true) },
                       onOpenItem = viewModel::openPreview,
@@ -293,6 +450,8 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
                       onExportItem = viewModel::exportToDevice,
                       onShareItem = shareMedia,
                       onDeleteItem = viewModel::deleteItem,
+                      onOpenLink = linkViewModel::openEditor,
+                      onToggleLinkFavorite = linkViewModel::toggleFavorite,
                     )
                   }
                   MainTab.LIBRARY -> {
@@ -321,6 +480,11 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
                       onOpenScan = { viewModel.setShowScanSheet(true) },
                       onOpenAllPlatforms = { viewModel.setShowAllPlatforms(true) },
                       onOpenSettings = { viewModel.setShowSettings(true) },
+                      onOpenLinkSaver = { viewModel.selectTab(MainTab.LINKS) },
+                      onRunBrokenLinkScan = {
+                        viewModel.selectTab(MainTab.LINKS)
+                        linkViewModel.runBrokenLinkScan()
+                      },
                     )
                   }
                 }
@@ -342,9 +506,23 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
 
   // Modals, Sheets, and Previewer
   if (showSearch) {
+    val q = searchQuery.trim().lowercase()
+    val matchingLinks =
+      if (q.isEmpty()) allSavedLinks.filter { it.resolvedLifecycleStatus() != LinkLifecycleStatus.TRASHED }.take(15)
+      else {
+        allSavedLinks.filter {
+          it.resolvedLifecycleStatus() != LinkLifecycleStatus.TRASHED &&
+            (it.title.lowercase().contains(q) ||
+              it.url.lowercase().contains(q) ||
+              it.description.lowercase().contains(q) ||
+              it.notes.lowercase().contains(q) ||
+              it.tagsCsv.lowercase().contains(q))
+        }
+      }
     SearchModalSheet(
       query = searchQuery,
       results = searchResults,
+      linkResults = matchingLinks,
       monochromeThumbnails = settings.monochromeThumbnails,
       onQueryChange = viewModel::updateSearchQuery,
       onDismiss = { viewModel.setShowSearch(false) },
@@ -353,6 +531,7 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
       onExportItem = viewModel::exportToDevice,
       onShareItem = shareMedia,
       onDeleteItem = viewModel::deleteItem,
+      onOpenSavedLink = { link -> linkViewModel.openEditor(link) },
     )
   }
 
@@ -459,6 +638,110 @@ fun MonoSaveApp(viewModel: MonoSaveViewModel) {
       onExport = { viewModel.exportToDevice(item) },
       onShare = { shareMedia(item) },
       onDismiss = { viewModel.openPreview(null) },
+    )
+  }
+
+  // Link Saver Modals & Share Intake
+  pendingSharedUrl?.let { sharedUrl ->
+    ShareIntakeDialog(
+      sharedUrl = sharedUrl,
+      onSaveLink = {
+        viewModel.dismissSharedUrlPrompt()
+        linkViewModel.saveLink(rawUrl = sharedUrl)
+        viewModel.selectTab(MainTab.LINKS)
+      },
+      onDownloadMedia = {
+        viewModel.dismissSharedUrlPrompt()
+        viewModel.updateLinkInput(sharedUrl)
+        viewModel.selectTab(MainTab.HOME)
+        viewModel.startDownloadFromInput()
+      },
+      onBoth = {
+        viewModel.dismissSharedUrlPrompt()
+        linkViewModel.saveLink(rawUrl = sharedUrl)
+        viewModel.updateLinkInput(sharedUrl)
+        viewModel.selectTab(MainTab.HOME)
+        viewModel.startDownloadFromInput()
+      },
+      onDismiss = viewModel::dismissSharedUrlPrompt,
+    )
+  }
+
+  duplicatePrompt?.let { prompt ->
+    DuplicateLinkDialog(
+      prompt = prompt,
+      onOpenExisting = linkViewModel::openDuplicateExistingForEdit,
+      onSaveCopyAnyway = linkViewModel::saveDuplicateCopyAnyway,
+      onDismiss = linkViewModel::dismissDuplicatePrompt,
+    )
+  }
+
+  editingLink?.let { link ->
+    LinkDetailAndEditSheet(
+      link = link,
+      collections = collections,
+      existingTags = availableTags,
+      onSaveEdits = { title, desc, notes, cat, colId, tags, status ->
+        linkViewModel.saveEditedLink(link, title, desc, notes, cat, colId, tags, status)
+      },
+      onToggleFavorite = { linkViewModel.toggleFavorite(link.id) },
+      onRefreshPreview = { linkViewModel.refreshLinkPreview(link) },
+      onCheckHealth = { linkViewModel.checkSingleLink(link) },
+      onOpenInBrowser = { openLinkInBrowser(link) },
+      onCopyUrl = { copyLinkUrl(link) },
+      onShareUrl = { shareLinkUrl(link) },
+      onDownloadMedia = {
+        viewModel.updateLinkInput(link.url)
+        viewModel.selectTab(MainTab.HOME)
+        viewModel.startDownloadFromInput()
+      },
+      onArchiveOrRestore = {
+        if (link.resolvedLifecycleStatus() == LinkLifecycleStatus.ACTIVE) {
+          linkViewModel.archiveLink(link)
+        } else {
+          linkViewModel.restoreLink(link)
+        }
+      },
+      onTrashOrDelete = {
+        if (link.resolvedLifecycleStatus() == LinkLifecycleStatus.TRASHED) {
+          linkViewModel.deletePermanently(link)
+        } else {
+          linkViewModel.moveToTrash(link)
+        }
+      },
+      onDismiss = { linkViewModel.openEditor(null) },
+    )
+  }
+
+  if (showCollectionsManager) {
+    CollectionsManagerSheet(
+      collections = collections,
+      onCreateCollection = linkViewModel::createCollection,
+      onDeleteCollection = linkViewModel::deleteCollection,
+      onSelectCollection = { colId -> linkViewModel.setCollectionFilter(colId) },
+      onDismiss = { linkViewModel.setShowCollectionsManager(false) },
+    )
+  }
+
+  if (showBulkMoveDialog) {
+    BulkMoveCollectionDialog(
+      collections = collections,
+      onSelectCollection = linkViewModel::bulkAssignCollection,
+      onDismiss = { showBulkMoveDialog = false },
+    )
+  }
+
+  if (showBulkTagDialog) {
+    BulkTagDialog(
+      onConfirm = linkViewModel::bulkAddTag,
+      onDismiss = { showBulkTagDialog = false },
+    )
+  }
+
+  if (showBulkStatusDialog) {
+    BulkReadingStatusDialog(
+      onSelectStatus = linkViewModel::bulkSetReadingStatus,
+      onDismiss = { showBulkStatusDialog = false },
     )
   }
 }

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Mono</string>
+    <string name="app_name">MonoSave</string>
     <string name="brand_header">MonoSave</string>
     <string name="brand_tagline">Save. Organize. Access later.</string>
     <string name="paste_link_hint">Paste link here…</string>
@@ -9,6 +9,7 @@
     <string name="recent_saves">Recent Saves</string>
     <string name="see_all">See all</string>
     <string name="nav_home">Home</string>
+    <string name="nav_links">Links</string>
     <string name="nav_favorites">Favorites</string>
     <string name="nav_library">Library</string>
     <string name="nav_more">More</string>
