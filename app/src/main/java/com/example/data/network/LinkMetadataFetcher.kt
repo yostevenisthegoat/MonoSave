@@ -1,8 +1,10 @@
 package com.example.data.network
 
+import android.content.Context
 import com.example.data.model.AutoCategorizer
 import com.example.data.model.DomainRecognizer
 import com.example.data.model.LinkHealthStatus
+import com.example.data.model.MediaType
 import com.example.data.model.UrlNormalizer
 import java.net.URI
 import java.net.URLEncoder
@@ -33,7 +35,10 @@ data class LinkHealthCheckResult(
   val detail: String,
 )
 
-class LinkMetadataFetcher {
+class LinkMetadataFetcher(
+  private val context: Context? = null,
+  private val extractorEngine: LinkExtractorEngine = LinkExtractorEngine(),
+) {
   private val client: OkHttpClient by lazy {
     OkHttpClient.Builder()
       .connectTimeout(8, TimeUnit.SECONDS)
@@ -57,109 +62,208 @@ class LinkMetadataFetcher {
           "https://www.google.com/s2/favicons?domain=${URLEncoder.encode(fallbackDomain, "UTF-8")}&sz=128"
         } else null
 
-      // Try specialized fast JSON/oEmbed metadata for social/media sites first when helpful
-      fetchSpecializedMetadata(startUrl)?.let { special ->
-        val resolvedDomain = UrlNormalizer.extractDomain(special.resolvedUrl)
-        val recognized = DomainRecognizer.recognize(special.resolvedUrl)
-        val cat = AutoCategorizer.categorize(special.resolvedUrl, special.title, special.description)
-        return@withContext LinkPreviewResult(
-          resolvedUrl = special.resolvedUrl,
-          title = special.title,
-          description = special.description,
-          thumbnailUrl = special.thumbnailUrl,
-          faviconUrl = special.faviconUrl ?: recognized.defaultFaviconUrl ?: googleFavicon,
-          domain = resolvedDomain,
+      // 1. Multi-platform metadata + stream resolution (covers YouTube, TikTok, Instagram, Facebook,
+      // X, Reddit, Vimeo, Twitch, Bilibili, SoundCloud, Spotify, Pinterest, Weibo, Tumblr, Direct videos, etc.)
+      val engineInfo = extractorEngine.inspectMetadataBestEffort(startUrl)
+      val effectiveUrl = engineInfo?.resolvedUrl ?: startUrl
+
+      // 2. Specialized fast JSON/oEmbed enrichment (if needed or for extra fields)
+      val specialized =
+        if (engineInfo == null || engineInfo.description.isNullOrBlank() || engineInfo.thumbnailUrl.isNullOrBlank()) {
+          fetchSpecializedMetadata(effectiveUrl)
+        } else {
+          null
+        }
+
+      // 3. Direct HTML OpenGraph / Twitter card / description / favicon pass (skipped if YouTube already resolved cleanly)
+      val needHtmlPass =
+        engineInfo == null ||
+          engineInfo.description.isNullOrBlank() ||
+          engineInfo.thumbnailUrl.isNullOrBlank()
+      val htmlResult =
+        if (needHtmlPass) {
+          fetchHtmlOpenGraph(effectiveUrl, googleFavicon)
+        } else {
+          null
+        }
+
+      val resolvedUrl = htmlResult?.resolvedUrl ?: specialized?.resolvedUrl ?: effectiveUrl
+      val recognized = DomainRecognizer.recognize(resolvedUrl)
+      val resolvedDomain = UrlNormalizer.extractDomain(resolvedUrl)
+
+      val bestTitle =
+        listOfNotNull(
+          engineInfo?.title?.takeIf { !isGenericTitle(it, recognized.name) },
+          specialized?.title?.takeIf { !isGenericTitle(it, recognized.name) },
+          htmlResult?.title?.takeIf { !isGenericTitle(it, recognized.name) },
+          engineInfo?.title,
+          specialized?.title,
+          htmlResult?.title,
+        ).firstOrNull { it.isNotBlank() } ?: fallbackTitle
+
+      val bestDescription =
+        listOfNotNull(
+          engineInfo?.description?.takeIf { !isGenericDescription(it) },
+          specialized?.description?.takeIf { !isGenericDescription(it) },
+          htmlResult?.description?.takeIf { !isGenericDescription(it) },
+        ).firstOrNull { it.isNotBlank() }
+          ?: buildRichFallbackDescription(engineInfo, recognized.name, resolvedDomain)
+
+      // Choose candidate thumbnail URL and verify if remote image is reachable
+      val candidateThumbs =
+        listOfNotNull(
+          engineInfo?.thumbnailUrl,
+          specialized?.thumbnailUrl,
+          htmlResult?.thumbnailUrl,
+          engineInfo?.streams?.firstOrNull { it.mediaType == MediaType.IMAGE }?.url,
+        ).distinct()
+
+      var finalThumbnail = candidateThumbs.firstOrNull { isImageUrlReachable(it) }
+
+      // Random Video Frame Fallback: if thumbnail is missing or blocked/unreachable,
+      // capture a random non-black frame directly from a playable video stream!
+      if (finalThumbnail == null) {
+        val videoStreams =
+          engineInfo?.streams
+            ?.filter { it.mediaType == MediaType.VIDEO }
+            ?.sortedWith(compareBy<StreamOption> { it.audioUrl != null }.thenBy { it.height.takeIf { h -> h > 0 } ?: 9999 })
+            .orEmpty()
+
+        for (vs in videoStreams.take(2)) {
+          val captured =
+            VideoFrameThumbnailHelper.captureRandomFrame(
+              context = context,
+              client = client,
+              videoUrl = vs.url,
+              userAgent = vs.userAgent?.takeIf { it.isNotBlank() } ?: browserUserAgent,
+              referer = vs.referer,
+            )
+          if (captured != null) {
+            finalThumbnail = captured
+            break
+          }
+        }
+      }
+
+      // If it's a direct video URL that didn't go through streams (or stream wasn't captured), try URL itself if video
+      if (finalThumbnail == null && isLikelyDirectVideoUrl(resolvedUrl)) {
+        finalThumbnail =
+          VideoFrameThumbnailHelper.captureRandomFrame(
+            context = context,
+            client = client,
+            videoUrl = resolvedUrl,
+            userAgent = browserUserAgent,
+          )
+      }
+
+      // Last-resort candidate even if HEAD probe was strict (Coil handles GET with its own UA)
+      if (finalThumbnail == null) {
+        finalThumbnail = candidateThumbs.firstOrNull()
+      }
+
+      val resolvedFavicon =
+        htmlResult?.faviconUrl
+          ?: specialized?.faviconUrl
+          ?: recognized.defaultFaviconUrl
+          ?: if (resolvedDomain != "web") {
+            "https://www.google.com/s2/favicons?domain=${URLEncoder.encode(resolvedDomain, "UTF-8")}&sz=128"
+          } else googleFavicon
+
+      val hasMetadata =
+        engineInfo != null ||
+          specialized != null ||
+          htmlResult?.metadataAvailable == true ||
+          finalThumbnail != null
+
+      LinkPreviewResult(
+        resolvedUrl = resolvedUrl,
+        title = cleanHtmlText(bestTitle).take(180).ifBlank { fallbackTitle },
+        description = cleanHtmlText(bestDescription).take(360),
+        thumbnailUrl = finalThumbnail,
+        faviconUrl = resolvedFavicon,
+        domain = resolvedDomain,
+        platformName = recognized.name,
+        suggestedCategory = AutoCategorizer.categorize(resolvedUrl, bestTitle, bestDescription),
+        metadataAvailable = hasMetadata,
+      )
+    }
+
+  private fun fetchHtmlOpenGraph(
+    targetUrl: String,
+    googleFavicon: String?,
+  ): LinkPreviewResult? =
+    runCatching {
+      val req =
+        Request.Builder()
+          .url(targetUrl)
+          .header("User-Agent", browserUserAgent)
+          .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+          .header("Accept-Language", "en-US,en;q=0.9")
+          .get()
+          .build()
+      client.newCall(req).execute().use { resp ->
+        val finalUrl = resp.request.url.toString()
+        if (!resp.isSuccessful) return@runCatching null
+        val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+        if (!contentType.contains("html") && !contentType.contains("xml") && contentType.isNotBlank()) {
+          val recognized = DomainRecognizer.recognize(finalUrl)
+          val dom = UrlNormalizer.extractDomain(finalUrl)
+          return@runCatching LinkPreviewResult(
+            resolvedUrl = finalUrl,
+            title = buildFallbackTitle(finalUrl, recognized.name),
+            description = "Direct ${contentType.substringBefore(';')} resource on $dom",
+            thumbnailUrl = if (contentType.startsWith("image/")) finalUrl else null,
+            faviconUrl = googleFavicon ?: recognized.defaultFaviconUrl,
+            domain = dom,
+            platformName = recognized.name,
+            suggestedCategory = recognized.defaultCategory,
+            metadataAvailable = true,
+          )
+        }
+        val html = readHtmlPrefix(resp.body)
+        val recognized = DomainRecognizer.recognize(finalUrl)
+        val dom = UrlNormalizer.extractDomain(finalUrl)
+        val title =
+          cleanHtmlText(
+            extractMeta(html, "og:title")
+              ?: extractMeta(html, "twitter:title")
+              ?: extractTitleTag(html)
+          ).ifBlank { buildFallbackTitle(finalUrl, recognized.name) }
+        val description =
+          cleanHtmlText(
+            extractMeta(html, "og:description")
+              ?: extractMeta(html, "twitter:description")
+              ?: extractMeta(html, "description")
+              ?: extractFirstParagraph(html)
+          ).ifBlank { "Saved from $dom" }
+        val thumb =
+          resolveUrl(
+            finalUrl,
+            extractMeta(html, "og:image:secure_url")
+              ?: extractMeta(html, "og:image")
+              ?: extractMeta(html, "twitter:image:src")
+              ?: extractMeta(html, "twitter:image")
+              ?: extractVideoPoster(html)
+              ?: extractImageSrcLink(html),
+          )
+        val icon =
+          resolveUrl(finalUrl, extractFaviconHref(html))
+            ?: recognized.defaultFaviconUrl
+            ?: googleFavicon
+
+        LinkPreviewResult(
+          resolvedUrl = finalUrl,
+          title = title.take(180),
+          description = description.take(360),
+          thumbnailUrl = thumb,
+          faviconUrl = icon,
+          domain = dom,
           platformName = recognized.name,
-          suggestedCategory = cat,
+          suggestedCategory = AutoCategorizer.categorize(finalUrl, title, description),
           metadataAvailable = true,
         )
       }
-
-      // General HTML OpenGraph / Meta / Favicon extraction
-      val htmlResult =
-        runCatching {
-          val req =
-            Request.Builder()
-              .url(startUrl)
-              .header("User-Agent", browserUserAgent)
-              .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-              .header("Accept-Language", "en-US,en;q=0.9")
-              .get()
-              .build()
-          client.newCall(req).execute().use { resp ->
-            val finalUrl = resp.request.url.toString()
-            if (!resp.isSuccessful) return@runCatching null
-            val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
-            if (!contentType.contains("html") && !contentType.contains("xml") && contentType.isNotBlank()) {
-              val recognized = DomainRecognizer.recognize(finalUrl)
-              val dom = UrlNormalizer.extractDomain(finalUrl)
-              return@runCatching LinkPreviewResult(
-                resolvedUrl = finalUrl,
-                title = buildFallbackTitle(finalUrl, recognized.name),
-                description = "Direct ${contentType.substringBefore(';')} resource on $dom",
-                thumbnailUrl = if (contentType.startsWith("image/")) finalUrl else null,
-                faviconUrl = googleFavicon ?: recognized.defaultFaviconUrl,
-                domain = dom,
-                platformName = recognized.name,
-                suggestedCategory = recognized.defaultCategory,
-                metadataAvailable = true,
-              )
-            }
-            val html = readHtmlPrefix(resp.body)
-            val recognized = DomainRecognizer.recognize(finalUrl)
-            val dom = UrlNormalizer.extractDomain(finalUrl)
-            val title =
-              cleanHtmlText(
-                extractMeta(html, "og:title")
-                  ?: extractMeta(html, "twitter:title")
-                  ?: extractTitleTag(html)
-              ).ifBlank { buildFallbackTitle(finalUrl, recognized.name) }
-            val description =
-              cleanHtmlText(
-                extractMeta(html, "og:description")
-                  ?: extractMeta(html, "twitter:description")
-                  ?: extractMeta(html, "description")
-              ).ifBlank { "Saved from $dom" }
-            val thumb =
-              resolveUrl(
-                finalUrl,
-                extractMeta(html, "og:image:secure_url")
-                  ?: extractMeta(html, "og:image")
-                  ?: extractMeta(html, "twitter:image:src")
-                  ?: extractMeta(html, "twitter:image"),
-              )
-            val icon =
-              resolveUrl(finalUrl, extractFaviconHref(html))
-                ?: recognized.defaultFaviconUrl
-                ?: googleFavicon
-
-            LinkPreviewResult(
-              resolvedUrl = finalUrl,
-              title = title.take(180),
-              description = description.take(360),
-              thumbnailUrl = thumb,
-              faviconUrl = icon,
-              domain = dom,
-              platformName = recognized.name,
-              suggestedCategory = AutoCategorizer.categorize(finalUrl, title, description),
-              metadataAvailable = true,
-            )
-          }
-        }.getOrNull()
-
-      htmlResult
-        ?: LinkPreviewResult(
-          resolvedUrl = startUrl,
-          title = fallbackTitle,
-          description = "Saved link from $fallbackDomain (preview unavailable offline or blocked)",
-          thumbnailUrl = null,
-          faviconUrl = fallbackSite.defaultFaviconUrl ?: googleFavicon,
-          domain = fallbackDomain,
-          platformName = fallbackSite.name,
-          suggestedCategory = AutoCategorizer.categorize(startUrl, fallbackTitle, ""),
-          metadataAvailable = false,
-        )
-    }
+    }.getOrNull()
 
   suspend fun checkLinkHealth(rawUrl: String): LinkHealthCheckResult =
     withContext(Dispatchers.IO) {
@@ -207,18 +311,114 @@ class LinkMetadataFetcher {
       }
     }
 
+  private fun isImageUrlReachable(url: String): Boolean {
+    if (!url.startsWith("http")) return false
+    return runCatching {
+      val req =
+        Request.Builder()
+          .url(url)
+          .head()
+          .header("User-Agent", browserUserAgent)
+          .build()
+      client.newCall(req).execute().use { resp ->
+        if (resp.isSuccessful) {
+          val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+          ct.isBlank() || ct.startsWith("image/") || ct.contains("octet-stream")
+        } else {
+          // Some CDNs block HEAD; try tiny GET range
+          val getReq =
+            Request.Builder()
+              .url(url)
+              .get()
+              .header("User-Agent", browserUserAgent)
+              .header("Range", "bytes=0-63")
+              .build()
+          client.newCall(getReq).execute().use { r2 ->
+            (r2.isSuccessful || r2.code == 416) &&
+              r2.header("Content-Type").orEmpty().lowercase(Locale.US).let {
+                it.isBlank() || it.startsWith("image/") || it.contains("octet-stream")
+              }
+          }
+        }
+      }
+    }.getOrDefault(false)
+  }
+
+  private fun isLikelyDirectVideoUrl(url: String): Boolean {
+    val clean = url.lowercase(Locale.US).substringBefore('?').substringBefore('#')
+    return clean.endsWith(".mp4") || clean.endsWith(".webm") || clean.endsWith(".mov") || clean.endsWith(".m4v")
+  }
+
+  private fun isGenericTitle(title: String, platform: String): Boolean {
+    val t = title.trim()
+    return t.isBlank() ||
+      t.equals(platform, ignoreCase = true) ||
+      t.equals("$platform Media", ignoreCase = true) ||
+      t.equals("$platform Video", ignoreCase = true) ||
+      t.equals("$platform Post", ignoreCase = true)
+  }
+
+  private fun isGenericDescription(desc: String): Boolean {
+    val d = desc.trim()
+    return d.isBlank() ||
+      d.startsWith("Saved from ", ignoreCase = true) ||
+      d.startsWith("Saved link from ", ignoreCase = true)
+  }
+
+  private fun buildRichFallbackDescription(
+    info: InspectedMediaInfo?,
+    platformName: String,
+    domain: String,
+  ): String {
+    if (info == null) {
+      return "Saved link from $domain"
+    }
+    val parts =
+      buildList {
+        info.uploader?.takeIf { it.isNotBlank() }?.let { add("By $it") }
+        if (info.durationSeconds > 0) add("${info.durationSeconds}s")
+        val hasVideo = info.streams.any { it.mediaType == MediaType.VIDEO }
+        val hasAudio = info.streams.any { it.mediaType == MediaType.AUDIO }
+        when {
+          hasVideo -> add("$platformName video")
+          hasAudio -> add("$platformName audio")
+          else -> add("Saved from $domain")
+        }
+      }
+    return parts.joinToString(" • ")
+  }
+
   private fun fetchSpecializedMetadata(url: String): LinkPreviewResult? {
     val domain = UrlNormalizer.extractDomain(url)
     return when {
-      domain.contains("youtube.com") || domain == "youtu.be" -> fetchOEmbed(
-        oembedEndpoint = "https://www.youtube.com/oembed?format=json&url=${URLEncoder.encode(url, "UTF-8")}",
-        originalUrl = url,
-        fallbackDescPrefix = "YouTube video",
-      )
+      domain.contains("youtube.com") || domain == "youtu.be" -> {
+        val ytId = PlatformExtractors(client, browserUserAgent).extractYouTubeId(url)
+        val canonical = ytId?.let { "https://www.youtube.com/watch?v=$it" } ?: url
+        fetchOEmbed(
+          oembedEndpoint = "https://www.youtube.com/oembed?format=json&url=${URLEncoder.encode(canonical, "UTF-8")}",
+          originalUrl = url,
+          fallbackDescPrefix = "YouTube video",
+        )
+      }
       domain.contains("spotify.com") -> fetchOEmbed(
         oembedEndpoint = "https://open.spotify.com/oembed?url=${URLEncoder.encode(url, "UTF-8")}",
         originalUrl = url,
         fallbackDescPrefix = "Spotify audio",
+      )
+      domain.contains("vimeo.com") -> fetchOEmbed(
+        oembedEndpoint = "https://vimeo.com/api/oembed.json?url=${URLEncoder.encode(url, "UTF-8")}",
+        originalUrl = url,
+        fallbackDescPrefix = "Vimeo video",
+      )
+      domain.contains("soundcloud.com") -> fetchOEmbed(
+        oembedEndpoint = "https://soundcloud.com/oembed?format=json&url=${URLEncoder.encode(url, "UTF-8")}",
+        originalUrl = url,
+        fallbackDescPrefix = "SoundCloud track",
+      )
+      domain.contains("tiktok.com") -> fetchOEmbed(
+        oembedEndpoint = "https://www.tiktok.com/oembed?url=${URLEncoder.encode(url, "UTF-8")}",
+        originalUrl = url,
+        fallbackDescPrefix = "TikTok video",
       )
       domain == "x.com" || domain == "twitter.com" -> fetchFxTwitterPreview(url)
       domain.contains("reddit.com") && url.contains("/comments/") -> fetchRedditPreview(url)
@@ -238,9 +438,11 @@ class LinkMetadataFetcher {
         val json = JSONObject(resp.body?.string().orEmpty())
         val title = json.optString("title").takeIf { it.isNotBlank() } ?: return@runCatching null
         val author = json.optString("author_name").takeIf { it.isNotBlank() }
+        val apiDesc = json.optString("description").trim().takeIf { it.isNotBlank() }
         val thumb = json.optString("thumbnail_url").takeIf { it.startsWith("http") }
         val desc =
-          if (author != null) "$fallbackDescPrefix by $author" else fallbackDescPrefix
+          apiDesc
+            ?: if (author != null) "$fallbackDescPrefix by $author" else fallbackDescPrefix
         val recognized = DomainRecognizer.recognize(originalUrl)
         LinkPreviewResult(
           resolvedUrl = originalUrl,
@@ -349,7 +551,7 @@ class LinkMetadataFetcher {
       if (read <= 0) break
       sb.append(buffer, 0, read)
       total += read
-      if (sb.indexOf("</head>", ignoreCase = true) >= 0 && total > 32_000) break
+      if (sb.indexOf("</head>", ignoreCase = true) >= 0 && total > 64_000) break
     }
     return sb.toString()
   }
@@ -366,6 +568,23 @@ class LinkMetadataFetcher {
       .find(html)
       ?.groupValues
       ?.get(1)
+
+  private fun extractFirstParagraph(html: String): String? {
+    val matches = Regex("""<p[^>]*>(.*?)</p>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).findAll(html)
+    for (m in matches) {
+      val cleaned = cleanHtmlText(m.groupValues[1].replace(Regex("<[^>]+>"), " "))
+      if (cleaned.length >= 28) return cleaned
+    }
+    return null
+  }
+
+  private fun extractVideoPoster(html: String): String? =
+    Regex("""<video[^>]+poster=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+      .find(html)?.groupValues?.get(1)
+
+  private fun extractImageSrcLink(html: String): String? =
+    Regex("""<link[^>]+rel=["']image_src["'][^>]+href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+      .find(html)?.groupValues?.get(1)
 
   private fun extractFaviconHref(html: String): String? {
     val patterns =

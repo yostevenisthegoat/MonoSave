@@ -37,6 +37,7 @@ data class InspectedMediaInfo(
   val platform: String,
   val title: String,
   val uploader: String?,
+  val description: String? = null,
   val durationSeconds: Int,
   val thumbnailUrl: String?,
   val streams: List<StreamOption>,
@@ -228,10 +229,95 @@ class LinkExtractorEngine {
         platform = platform,
         title = payload.title,
         uploader = payload.uploader,
+        description = payload.description,
         durationSeconds = payload.durationSeconds,
         thumbnailUrl = payload.thumbnailUrl,
         streams = enrichedStreams,
       )
+    }
+
+  suspend fun inspectMetadataBestEffort(rawUrl: String): InspectedMediaInfo? =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val normalized = normalizeUrl(rawUrl)
+        if (normalized.isBlank()) return@runCatching null
+
+        val decodedTargets = extractEmbeddedOrBase64Targets(normalized)
+        val traceStart = decodedTargets.firstOrNull() ?: normalized
+        val initialPlatform = detectPlatform(traceStart)
+        val redirectChain =
+          if (initialPlatform == "YouTube") listOf(traceStart) else traceRedirects(traceStart)
+        val finalUrl = redirectChain.lastOrNull() ?: traceStart
+        val platform = detectPlatform(finalUrl)
+
+        val directMime = checkDirectMediaMime(finalUrl)
+        if (directMime != null) {
+          val mt = mediaTypeFromMime(directMime, finalUrl)
+          val title = suggestTitleFromUrl(finalUrl, platform)
+          return@runCatching InspectedMediaInfo(
+            originalUrl = normalized,
+            resolvedUrl = finalUrl,
+            redirectChain = redirectChain,
+            decodedTargets = decodedTargets,
+            platform = platform,
+            title = title,
+            uploader = null,
+            description = "Direct ${mt.label} file ($directMime)",
+            durationSeconds = 0,
+            thumbnailUrl = if (mt == MediaType.IMAGE) finalUrl else null,
+            streams =
+              listOf(
+                StreamOption(
+                  id = "direct_file",
+                  label = "Direct ${mt.label}",
+                  url = finalUrl,
+                  mediaType = mt,
+                  mimeType = directMime,
+                  height = if (mt == MediaType.VIDEO) 1080 else 0,
+                )
+              ),
+          )
+        }
+
+        val payload =
+          when (platform) {
+            "TikTok" -> platformExtractors.extractTikTok(finalUrl)
+            "YouTube" -> platformExtractors.fetchYouTubePreviewFast(finalUrl)
+            "Instagram" -> platformExtractors.extractInstagram(finalUrl)
+            "X" -> platformExtractors.extractXTwitter(finalUrl)
+            "Reddit" -> platformExtractors.extractReddit(finalUrl)
+            "Facebook" -> platformExtractors.extractFacebook(finalUrl)
+            "Pinterest" -> platformExtractors.extractPinterest(finalUrl)
+            "Vimeo" -> platformExtractors.extractVimeo(finalUrl)
+            "Twitch" -> platformExtractors.extractTwitch(finalUrl)
+            "Weibo" -> platformExtractors.extractWeibo(finalUrl)
+            "Bilibili" -> platformExtractors.extractBilibili(finalUrl)
+            "SoundCloud" -> platformExtractors.extractSoundCloud(finalUrl)
+            "Spotify" -> platformExtractors.extractSpotify(finalUrl)
+            "Threads" -> platformExtractors.extractThreads(finalUrl)
+            "Tumblr" -> platformExtractors.extractTumblr(finalUrl)
+            else -> platformExtractors.extractOpenGraphOrHtml(finalUrl, platform, allowMetadataOnly = true)
+          }
+            ?: if (platform != "YouTube") {
+              platformExtractors.extractOpenGraphOrHtml(finalUrl, platform, allowMetadataOnly = true)
+            } else null
+
+        if (payload == null) return@runCatching null
+
+        InspectedMediaInfo(
+          originalUrl = normalized,
+          resolvedUrl = finalUrl,
+          redirectChain = redirectChain,
+          decodedTargets = decodedTargets,
+          platform = platform,
+          title = payload.title,
+          uploader = payload.uploader,
+          description = payload.description,
+          durationSeconds = payload.durationSeconds,
+          thumbnailUrl = payload.thumbnailUrl,
+          streams = payload.streams,
+        )
+      }.getOrNull()
     }
 
   suspend fun downloadMedia(

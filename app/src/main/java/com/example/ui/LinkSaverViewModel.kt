@@ -61,7 +61,7 @@ class LinkSaverViewModel(application: Application) : AndroidViewModel(applicatio
   private val repository =
     LinkRepository(
       dao = MonoDatabase.getInstance(application).savedLinkDao(),
-      metadataFetcher = LinkMetadataFetcher(),
+      metadataFetcher = LinkMetadataFetcher(context = application),
     )
 
   val allLinks: StateFlow<List<SavedLinkEntity>> =

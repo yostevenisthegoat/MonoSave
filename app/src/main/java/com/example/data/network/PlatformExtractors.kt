@@ -16,6 +16,7 @@ import org.json.JSONObject
 internal data class PlatformExtractPayload(
   val title: String,
   val uploader: String? = null,
+  val description: String? = null,
   val durationSeconds: Int = 0,
   val thumbnailUrl: String? = null,
   val streams: List<StreamOption> = emptyList(),
@@ -134,7 +135,19 @@ internal class PlatformExtractors(
         val title = data.optString("title").ifBlank { "TikTok Video" }
         val author = data.optJSONObject("author")?.optString("nickname")?.takeIf { it.isNotBlank() }
         val duration = data.optInt("duration", 0)
-        val cover = data.optString("cover").takeIf { it.startsWith("http") }
+        val cover =
+          data.optString("origin_cover").takeIf { it.startsWith("http") }
+            ?: data.optString("cover").takeIf { it.startsWith("http") }
+            ?: data.optString("ai_dynamic_cover").takeIf { it.startsWith("http") }
+        val uniqueId = data.optJSONObject("author")?.optString("unique_id")?.takeIf { it.isNotBlank() }
+        val descParts =
+          buildList {
+            if (!author.isNullOrBlank()) {
+              add(if (!uniqueId.isNullOrBlank()) "$author (@$uniqueId)" else author)
+            }
+            if (duration > 0) add("${duration}s video")
+            if (title.isNotBlank() && title != "TikTok Video") add(title)
+          }
         val streams = mutableListOf<StreamOption>()
 
         fun normalizeTikWmUrl(raw: String): String? {
@@ -199,10 +212,11 @@ internal class PlatformExtractors(
             )
           )
         }
-        if (streams.isNotEmpty()) {
+        if (streams.isNotEmpty() || title != "TikTok Video" || cover != null) {
           return PlatformExtractPayload(
             title = title,
             uploader = author,
+            description = descParts.joinToString(" • ").ifBlank { "TikTok video" },
             durationSeconds = duration,
             thumbnailUrl = cover,
             streams = streams,
@@ -211,7 +225,28 @@ internal class PlatformExtractors(
       }
     }
 
-    // Fallback: TikTok HTML rehydration / OpenGraph
+    // Fallback: TikTok oEmbed + HTML rehydration / OpenGraph
+    runCatching {
+      val enc = URLEncoder.encode(url, "UTF-8")
+      val req = Request.Builder().url("https://www.tiktok.com/oembed?url=$enc").header("User-Agent", userAgent).get().build()
+      fastClient.newCall(req).execute().use { resp ->
+        if (resp.isSuccessful) {
+          val j = JSONObject(resp.body?.string().orEmpty())
+          val oTitle = j.optString("title").takeIf { it.isNotBlank() }
+          val oAuthor = j.optString("author_name").takeIf { it.isNotBlank() }
+          val oThumb = j.optString("thumbnail_url").takeIf { it.startsWith("http") }
+          if (oTitle != null || oThumb != null) {
+            return PlatformExtractPayload(
+              title = oTitle ?: (oAuthor?.let { "$it on TikTok" } ?: "TikTok Post"),
+              uploader = oAuthor,
+              description = listOfNotNull(oAuthor?.let { "By $it on TikTok" }, oTitle).joinToString(" — ").ifBlank { "TikTok post" },
+              thumbnailUrl = oThumb,
+              streams = emptyList(),
+            )
+          }
+        }
+      }
+    }
     return extractOpenGraphOrHtml(url, "TikTok")
   }
 
@@ -362,13 +397,15 @@ internal class PlatformExtractors(
     clientUserAgent: String,
   ): PlatformExtractPayload? {
     val details = root.optJSONObject("videoDetails")
+    val videoId = details?.optString("videoId")?.takeIf { it.isNotBlank() }
     val title = details?.optString("title")?.takeIf { it.isNotBlank() } ?: "YouTube Video"
     val author = details?.optString("author")?.takeIf { it.isNotBlank() }
+    val shortDesc = details?.optString("shortDescription")?.trim()?.takeIf { it.isNotBlank() }
     val duration = details?.optString("lengthSeconds")?.toIntOrNull() ?: 0
     val thumb =
       details?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")?.let { arr ->
-        if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url") else null
-      }
+        if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url")?.takeIf { it.startsWith("http") } else null
+      } ?: videoId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
 
     val streaming = root.optJSONObject("streamingData") ?: return null
     val streams = mutableListOf<StreamOption>()
@@ -463,9 +500,15 @@ internal class PlatformExtractors(
     }
 
     if (streams.isEmpty()) return null
+    val descText =
+      shortDesc
+        ?: listOfNotNull(author?.let { "By $it on YouTube" }, if (duration > 0) "${duration}s" else null)
+          .joinToString(" • ")
+          .ifBlank { "YouTube video" }
     return PlatformExtractPayload(
       title = title,
       uploader = author,
+      description = descText.take(360),
       durationSeconds = duration,
       thumbnailUrl = thumb,
       streams = streams.sortedByDescending { it.height },
@@ -649,11 +692,14 @@ internal class PlatformExtractors(
           )
         }
         if (streams.isEmpty()) return@runCatching null
+        val pipedDesc = root.optString("description").trim().takeIf { it.isNotBlank() }
+          ?: uploader?.let { "By $it on YouTube" }
         PlatformExtractPayload(
           title = title,
           uploader = uploader,
+          description = pipedDesc?.take(360),
           durationSeconds = duration,
-          thumbnailUrl = thumb,
+          thumbnailUrl = thumb ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
           streams = streams.distinctBy { it.label }.sortedByDescending { it.height },
         )
       }
@@ -770,10 +816,14 @@ internal class PlatformExtractors(
         }
 
         if (streams.isEmpty()) return@runCatching null
+        val invDesc = root.optString("description").trim().takeIf { it.isNotBlank() }
+          ?: author?.let { "By $it on YouTube" }
         PlatformExtractPayload(
           title = title,
           uploader = author,
+          description = invDesc?.take(360),
           durationSeconds = duration,
+          thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
           streams = streams.distinctBy { it.label }.sortedByDescending { it.height },
         )
       }
@@ -915,6 +965,59 @@ internal class PlatformExtractors(
     }.getOrNull()
   }
 
+  internal fun fetchYouTubePreviewFast(url: String): PlatformExtractPayload? {
+    val videoId = extractYouTubeId(url) ?: return null
+    val canonicalWatchUrl = "https://www.youtube.com/watch?v=$videoId"
+    val (oTitle, oAuthor, oThumb) = fetchYouTubeOEmbed(canonicalWatchUrl)
+    val ytImgFallback = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+
+    // Try fast InnerTube player metadata or watch HTML to also get rich description & playable video stream
+    val playerPayload =
+      runCatching {
+        val vrClient =
+          InnerTubeClientSpec(
+            clientName = "ANDROID_VR",
+            clientId = "28",
+            clientVersion = "1.65.10",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            extraFields = mapOf("deviceMake" to "Oculus", "deviceModel" to "Quest 3", "androidSdkVersion" to 32, "osName" to "Android", "osVersion" to "12L"),
+          )
+        queryInnerTube(videoId, vrClient) ?: queryYouTubeWatchHtml(videoId)
+      }.getOrNull()
+
+    val htmlMeta =
+      if (playerPayload == null || playerPayload.description.isNullOrBlank()) {
+        extractOpenGraphOrHtml(canonicalWatchUrl, "YouTube", allowMetadataOnly = true)
+      } else null
+
+    val title =
+      oTitle
+        ?: playerPayload?.title
+        ?: htmlMeta?.title
+        ?: "YouTube Video ($videoId)"
+    val author = oAuthor ?: playerPayload?.uploader
+    val description =
+      playerPayload?.description?.takeIf { it.isNotBlank() }
+        ?: htmlMeta?.description?.takeIf { it.isNotBlank() }
+        ?: listOfNotNull(author?.let { "YouTube video by $it" }, playerPayload?.durationSeconds?.takeIf { it > 0 }?.let { "${it}s" })
+          .joinToString(" • ")
+          .ifBlank { "YouTube video" }
+    val thumb =
+      oThumb
+        ?: playerPayload?.thumbnailUrl
+        ?: htmlMeta?.thumbnailUrl
+        ?: ytImgFallback
+
+    return PlatformExtractPayload(
+      title = title,
+      uploader = author,
+      description = description.take(360),
+      durationSeconds = playerPayload?.durationSeconds ?: 0,
+      thumbnailUrl = thumb,
+      streams = playerPayload?.streams.orEmpty(),
+    )
+  }
+
   private fun fetchYouTubeOEmbed(watchUrl: String): Triple<String?, String?, String?> {
     return runCatching {
       val enc = URLEncoder.encode(watchUrl, "UTF-8")
@@ -974,14 +1077,20 @@ internal class PlatformExtractors(
         if (!resp.isSuccessful) return@runCatching null
         val root = JSONObject(resp.body?.string().orEmpty())
         val tweet = root.optJSONObject("tweet") ?: return@runCatching null
-        val text = tweet.optString("text").ifBlank { "X Post $statusId" }.take(80)
+        val fullText = tweet.optString("text").trim()
+        val text = fullText.ifBlank { "X Post $statusId" }.take(80)
         val author = tweet.optJSONObject("author")?.optString("name")?.takeIf { it.isNotBlank() }
+        val screenName = tweet.optJSONObject("author")?.optString("screen_name")?.takeIf { it.isNotBlank() }
         val media = tweet.optJSONObject("media") ?: return@runCatching null
         val streams = mutableListOf<StreamOption>()
+        var thumb: String? = null
 
         val videos = media.optJSONArray("videos") ?: JSONArray()
         for (i in 0 until videos.length()) {
           val v = videos.optJSONObject(i) ?: continue
+          if (thumb == null) {
+            thumb = v.optString("thumbnail_url").takeIf { it.startsWith("http") }
+          }
           val variants = v.optJSONArray("variants")
           var bestUrl = v.optString("url").takeIf { it.startsWith("http") }
           var bestBitrate = -1L
@@ -1016,6 +1125,7 @@ internal class PlatformExtractors(
         for (i in 0 until photos.length()) {
           val p = photos.optJSONObject(i) ?: continue
           val pu = p.optString("url").takeIf { it.startsWith("http") } ?: continue
+          if (thumb == null) thumb = pu
           streams.add(
             StreamOption(
               id = "x_img_$i",
@@ -1027,10 +1137,18 @@ internal class PlatformExtractors(
           )
         }
 
-        if (streams.isNotEmpty()) {
+        if (streams.isNotEmpty() || fullText.isNotBlank()) {
+          val titleLabel =
+            when {
+              author != null && screenName != null -> "$author (@$screenName) on X"
+              author != null -> "$author on X"
+              else -> text
+            }
           return PlatformExtractPayload(
-            title = text,
+            title = titleLabel,
             uploader = author,
+            description = fullText.ifBlank { "Saved X post" }.take(360),
+            thumbnailUrl = thumb,
             streams = streams,
           )
         }
@@ -1048,13 +1166,19 @@ internal class PlatformExtractors(
       client.newCall(req).execute().use { resp ->
         if (!resp.isSuccessful) return@runCatching null
         val root = JSONObject(resp.body?.string().orEmpty())
-        val text = root.optString("text").ifBlank { "X Post $statusId" }.take(80)
+        val fullText = root.optString("text").trim()
+        val text = fullText.ifBlank { "X Post $statusId" }.take(80)
         val author = root.optString("user_name").takeIf { it.isNotBlank() }
         val ext = root.optJSONArray("media_extended") ?: JSONArray()
         val streams = mutableListOf<StreamOption>()
+        var thumb: String? = null
         for (i in 0 until ext.length()) {
           val item = ext.optJSONObject(i) ?: continue
           val mu = item.optString("url").takeIf { it.startsWith("http") } ?: continue
+          if (thumb == null) {
+            thumb = item.optString("thumbnail_url").takeIf { it.startsWith("http") }
+              ?: if (item.optString("type").lowercase() == "image") mu else null
+          }
           val t = item.optString("type").lowercase()
           val isVid = t == "video" || t == "gif"
           streams.add(
@@ -1068,8 +1192,14 @@ internal class PlatformExtractors(
             )
           )
         }
-        if (streams.isNotEmpty()) {
-          PlatformExtractPayload(title = text, uploader = author, streams = streams)
+        if (streams.isNotEmpty() || fullText.isNotBlank()) {
+          PlatformExtractPayload(
+            title = author?.let { "$it on X" } ?: text,
+            uploader = author,
+            description = fullText.ifBlank { "Saved X post" }.take(360),
+            thumbnailUrl = thumb,
+            streams = streams,
+          )
         } else null
       }
     }.getOrNull()
@@ -1099,7 +1229,19 @@ internal class PlatformExtractors(
 
         val title = post.optString("title").ifBlank { "Reddit Post" }
         val author = post.optString("author").takeIf { it.isNotBlank() }
-        val thumb = post.optString("thumbnail").takeIf { it.startsWith("http") }
+        val sub = post.optString("subreddit_name_prefixed").ifBlank { "Reddit" }
+        val selftext = post.optString("selftext").trim()
+        val previewImg =
+          post.optJSONObject("preview")
+            ?.optJSONArray("images")
+            ?.optJSONObject(0)
+            ?.optJSONObject("source")
+            ?.optString("url")
+            ?.replace("&amp;", "&")
+            ?.takeIf { it.startsWith("http") }
+        val thumb =
+          previewImg
+            ?: post.optString("thumbnail").takeIf { it.startsWith("http") }
         val streams = mutableListOf<StreamOption>()
 
         val redditVid =
@@ -1177,12 +1319,20 @@ internal class PlatformExtractors(
           }
         }
 
-        if (streams.isEmpty()) return@runCatching null
+        val resolvedThumb =
+          thumb
+            ?: streams.firstOrNull { it.mediaType == MediaType.IMAGE }?.url
+        val desc =
+          selftext.ifBlank {
+            listOfNotNull("Posted in $sub", author?.let { "by u/$it" }).joinToString(" ")
+          }.take(360)
+
         PlatformExtractPayload(
           title = title,
           uploader = author,
+          description = desc,
           durationSeconds = redditVid?.optInt("duration", 0) ?: 0,
-          thumbnailUrl = thumb,
+          thumbnailUrl = resolvedThumb,
           streams = streams,
         )
       }
@@ -1201,6 +1351,7 @@ internal class PlatformExtractors(
               .firstOrNull { urlExists(it) }
           return PlatformExtractPayload(
             title = "Reddit Video $vReddId",
+            description = "Reddit video clip ($vReddId)",
             streams =
               listOf(
                 StreamOption(
@@ -1221,54 +1372,82 @@ internal class PlatformExtractors(
   }
 
   fun extractVimeo(url: String): PlatformExtractPayload? {
-    val clipId = Regex("""vimeo\.com/(?:.*/)?(\d+)""").find(url)?.groupValues?.get(1) ?: return null
-    return runCatching {
-      val req =
-        Request.Builder()
-          .url("https://player.vimeo.com/video/$clipId/config")
-          .header("User-Agent", userAgent)
-          .header("Referer", "https://vimeo.com/")
-          .get()
-          .build()
-      client.newCall(req).execute().use { resp ->
-        if (!resp.isSuccessful) return@runCatching null
-        val root = JSONObject(resp.body?.string().orEmpty())
-        val video = root.optJSONObject("video")
-        val title = video?.optString("title")?.ifBlank { "Vimeo $clipId" } ?: "Vimeo $clipId"
-        val owner = video?.optJSONObject("owner")?.optString("name")?.takeIf { it.isNotBlank() }
-        val duration = video?.optInt("duration", 0) ?: 0
-        val thumb = video?.optJSONObject("thumbs")?.optString("base")?.takeIf { it.startsWith("http") }
+    val clipId = Regex("""vimeo\.com/(?:.*/)?(\d+)""").find(url)?.groupValues?.get(1)
+    if (clipId != null) {
+      val configPayload =
+        runCatching {
+          val req =
+            Request.Builder()
+              .url("https://player.vimeo.com/video/$clipId/config")
+              .header("User-Agent", userAgent)
+              .header("Referer", "https://vimeo.com/")
+              .get()
+              .build()
+          client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            val root = JSONObject(resp.body?.string().orEmpty())
+            val video = root.optJSONObject("video")
+            val title = video?.optString("title")?.ifBlank { "Vimeo $clipId" } ?: "Vimeo $clipId"
+            val owner = video?.optJSONObject("owner")?.optString("name")?.takeIf { it.isNotBlank() }
+            val duration = video?.optInt("duration", 0) ?: 0
+            val thumb = video?.optJSONObject("thumbs")?.optString("base")?.takeIf { it.startsWith("http") }
 
-        val progressive =
-          root.optJSONObject("request")?.optJSONObject("files")?.optJSONArray("progressive")
-            ?: return@runCatching null
-        val streams = mutableListOf<StreamOption>()
-        for (i in 0 until progressive.length()) {
-          val p = progressive.optJSONObject(i) ?: continue
-          val u = p.optString("url").takeIf { it.startsWith("http") } ?: continue
-          val h = p.optInt("height", 360)
-          val q = p.optString("quality").ifBlank { "${h}p" }
-          streams.add(
-            StreamOption(
-              id = "vimeo_$i",
-              label = "Vimeo $q (MP4)",
-              url = u,
-              mediaType = MediaType.VIDEO,
-              mimeType = "video/mp4",
-              height = h,
+            val progressive =
+              root.optJSONObject("request")?.optJSONObject("files")?.optJSONArray("progressive")
+            val streams = mutableListOf<StreamOption>()
+            if (progressive != null) {
+              for (i in 0 until progressive.length()) {
+                val p = progressive.optJSONObject(i) ?: continue
+                val u = p.optString("url").takeIf { it.startsWith("http") } ?: continue
+                val h = p.optInt("height", 360)
+                val q = p.optString("quality").ifBlank { "${h}p" }
+                streams.add(
+                  StreamOption(
+                    id = "vimeo_$i",
+                    label = "Vimeo $q (MP4)",
+                    url = u,
+                    mediaType = MediaType.VIDEO,
+                    mimeType = "video/mp4",
+                    height = h,
+                  )
+                )
+              }
+            }
+            PlatformExtractPayload(
+              title = title,
+              uploader = owner,
+              description = listOfNotNull(owner?.let { "Vimeo video by $it" }, duration.takeIf { it > 0 }?.let { "${it}s" }).joinToString(" • ").ifBlank { "Vimeo video" },
+              durationSeconds = duration,
+              thumbnailUrl = thumb,
+              streams = streams.sortedByDescending { it.height },
             )
-          )
-        }
-        if (streams.isEmpty()) return@runCatching null
+          }
+        }.getOrNull()
+      if (configPayload != null && configPayload.streams.isNotEmpty()) return configPayload
+    }
+
+    // Fallback: Vimeo oEmbed (rich title, description, author, thumbnail)
+    return runCatching {
+      val enc = URLEncoder.encode(url, "UTF-8")
+      val req = Request.Builder().url("https://vimeo.com/api/oembed.json?url=$enc").header("User-Agent", userAgent).get().build()
+      fastClient.newCall(req).execute().use { resp ->
+        if (!resp.isSuccessful) return@runCatching null
+        val j = JSONObject(resp.body?.string().orEmpty())
+        val title = j.optString("title").takeIf { it.isNotBlank() } ?: return@runCatching null
+        val author = j.optString("author_name").takeIf { it.isNotBlank() }
+        val desc = j.optString("description").trim().takeIf { it.isNotBlank() }
+          ?: author?.let { "Vimeo video by $it" }
+          ?: "Vimeo video"
+        val thumb = j.optString("thumbnail_url").takeIf { it.startsWith("http") }
         PlatformExtractPayload(
           title = title,
-          uploader = owner,
-          durationSeconds = duration,
+          uploader = author,
+          description = desc.take(360),
+          durationSeconds = j.optInt("duration", 0),
           thumbnailUrl = thumb,
-          streams = streams.sortedByDescending { it.height },
         )
       }
-    }.getOrNull()
+    }.getOrNull() ?: extractOpenGraphOrHtml(url, "Vimeo", allowMetadataOnly = true)
   }
 
   fun extractBilibili(url: String): PlatformExtractPayload? {
@@ -1281,56 +1460,63 @@ internal class PlatformExtractors(
           .header("Referer", "https://www.bilibili.com/")
           .get()
           .build()
-      val (title, owner, cid, duration, pic) =
+      val viewData =
         client.newCall(viewReq).execute().use { resp ->
           if (!resp.isSuccessful) return@runCatching null
-          val data = JSONObject(resp.body?.string().orEmpty()).optJSONObject("data")
-            ?: return@runCatching null
-          listOf(
-            data.optString("title").ifBlank { bvid },
-            data.optJSONObject("owner")?.optString("name").orEmpty(),
-            data.optLong("cid", 0L).toString(),
-            data.optInt("duration", 0).toString(),
-            data.optString("pic"),
-          )
-        }
-      if (cid == "0") return@runCatching null
+          JSONObject(resp.body?.string().orEmpty()).optJSONObject("data")
+        } ?: return@runCatching null
 
-      val playReq =
-        Request.Builder()
-          .url("https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=80&fnval=1&platform=html5&high_quality=1")
-          .header("User-Agent", userAgent)
-          .header("Referer", "https://www.bilibili.com/")
-          .get()
-          .build()
-      client.newCall(playReq).execute().use { resp ->
-        if (!resp.isSuccessful) return@runCatching null
-        val durl =
-          JSONObject(resp.body?.string().orEmpty())
-            .optJSONObject("data")
-            ?.optJSONArray("durl")
-            ?: return@runCatching null
-        val streamUrl = durl.optJSONObject(0)?.optString("url")?.takeIf { it.startsWith("http") }
-          ?: return@runCatching null
-        PlatformExtractPayload(
-          title = title,
-          uploader = owner.takeIf { it.isNotBlank() },
-          durationSeconds = duration.toIntOrNull() ?: 0,
-          thumbnailUrl = pic.takeIf { it.startsWith("http") },
-          streams =
-            listOf(
-              StreamOption(
-                id = "bili_mp4",
-                label = "Bilibili Video (MP4)",
-                url = streamUrl,
-                mediaType = MediaType.VIDEO,
-                mimeType = "video/mp4",
-                height = 720,
-                referer = "https://www.bilibili.com/",
-              )
-            ),
-        )
+      val title = viewData.optString("title").ifBlank { bvid }
+      val owner = viewData.optJSONObject("owner")?.optString("name").orEmpty()
+      val desc = viewData.optString("desc").trim().takeIf { it.isNotBlank() && it != "-" }
+        ?: owner.takeIf { it.isNotBlank() }?.let { "Bilibili video by $it" }
+      val cid = viewData.optLong("cid", 0L)
+      val duration = viewData.optInt("duration", 0)
+      val pic = viewData.optString("pic").replaceFirst("http://", "https://").takeIf { it.startsWith("http") }
+
+      val streams = mutableListOf<StreamOption>()
+      if (cid != 0L) {
+        val playReq =
+          Request.Builder()
+            .url("https://api.bilibili.com/x/player/playurl?bvid=$bvid&cid=$cid&qn=80&fnval=1&platform=html5&high_quality=1")
+            .header("User-Agent", userAgent)
+            .header("Referer", "https://www.bilibili.com/")
+            .get()
+            .build()
+        runCatching {
+          client.newCall(playReq).execute().use { resp ->
+            if (resp.isSuccessful) {
+              val durl =
+                JSONObject(resp.body?.string().orEmpty())
+                  .optJSONObject("data")
+                  ?.optJSONArray("durl")
+              val streamUrl = durl?.optJSONObject(0)?.optString("url")?.takeIf { it.startsWith("http") }
+              if (streamUrl != null) {
+                streams.add(
+                  StreamOption(
+                    id = "bili_mp4",
+                    label = "Bilibili Video (MP4)",
+                    url = streamUrl,
+                    mediaType = MediaType.VIDEO,
+                    mimeType = "video/mp4",
+                    height = 720,
+                    referer = "https://www.bilibili.com/",
+                  )
+                )
+              }
+            }
+          }
+        }
       }
+
+      PlatformExtractPayload(
+        title = title,
+        uploader = owner.takeIf { it.isNotBlank() },
+        description = desc?.take(360),
+        durationSeconds = duration,
+        thumbnailUrl = pic,
+        streams = streams,
+      )
     }.getOrNull()
   }
 
@@ -1355,7 +1541,9 @@ internal class PlatformExtractors(
           if (obj.optString("hydratable") == "sound") {
             val data = obj.optJSONObject("data") ?: continue
             val title = data.optString("title").ifBlank { "SoundCloud Track" }
-            val artist = data.optJSONObject("user")?.optString("username")
+            val artist = data.optJSONObject("user")?.optString("username")?.takeIf { it.isNotBlank() }
+            val desc = data.optString("description").trim().takeIf { it.isNotBlank() }
+              ?: artist?.let { "SoundCloud track by $it" }
             val duration = (data.optLong("duration", 0L) / 1000L).toInt()
             val art = data.optString("artwork_url").takeIf { it.startsWith("http") }
             val transcodings = data.optJSONObject("media")?.optJSONArray("transcodings") ?: JSONArray()
@@ -1385,6 +1573,7 @@ internal class PlatformExtractors(
                   return@runCatching PlatformExtractPayload(
                     title = title,
                     uploader = artist,
+                    description = desc?.take(360),
                     durationSeconds = duration,
                     thumbnailUrl = art,
                     streams =
@@ -1413,12 +1602,15 @@ internal class PlatformExtractors(
         val thumb = j.optString("thumbnail_url").takeIf { it.startsWith("http") }
         val title = j.optString("title").ifBlank { "SoundCloud" }
         val author = j.optString("author_name").takeIf { it.isNotBlank() }
-        if (thumb != null) {
-          PlatformExtractPayload(
-            title = title,
-            uploader = author,
-            thumbnailUrl = thumb,
-            streams =
+        val desc = j.optString("description").trim().takeIf { it.isNotBlank() }
+          ?: author?.let { "SoundCloud audio by $it" }
+        PlatformExtractPayload(
+          title = title,
+          uploader = author,
+          description = desc?.take(360),
+          thumbnailUrl = thumb,
+          streams =
+            if (thumb != null) {
               listOf(
                 StreamOption(
                   id = "sc_cover",
@@ -1427,9 +1619,9 @@ internal class PlatformExtractors(
                   mediaType = MediaType.IMAGE,
                   mimeType = "image/jpeg",
                 )
-              ),
-          )
-        } else null
+              )
+            } else emptyList(),
+        )
       }
     }.getOrNull()
   }
@@ -1495,10 +1687,12 @@ internal class PlatformExtractors(
 
       val encoded = URLEncoder.encode(url, "UTF-8")
       val oReq = Request.Builder().url("https://open.spotify.com/oembed?url=$encoded").get().build()
+      var oAuthor: String? = null
       client.newCall(oReq).execute().use { resp ->
         if (resp.isSuccessful) {
           val j = JSONObject(resp.body?.string().orEmpty())
           title = j.optString("title").ifBlank { title }
+          oAuthor = j.optString("author_name").takeIf { it.isNotBlank() }
           thumb = j.optString("thumbnail_url").takeIf { it.startsWith("http") }
           if (thumb != null) {
             streams.add(
@@ -1514,8 +1708,14 @@ internal class PlatformExtractors(
         }
       }
 
-      if (streams.isEmpty()) return@runCatching null
-      PlatformExtractPayload(title = title, thumbnailUrl = thumb, streams = streams)
+      if (streams.isEmpty() && title == "Spotify Track") return@runCatching null
+      PlatformExtractPayload(
+        title = title,
+        uploader = oAuthor,
+        description = oAuthor?.let { "Spotify audio by $it" } ?: "Spotify track / episode",
+        thumbnailUrl = thumb,
+        streams = streams,
+      )
     }.getOrNull()
   }
 
@@ -1533,7 +1733,7 @@ internal class PlatformExtractors(
       }.distinct()
 
     for (target in candidates) {
-      val payload = extractOpenGraphOrHtml(target, "Instagram")
+      val payload = extractOpenGraphOrHtml(target, "Instagram", allowMetadataOnly = true)
       if (payload != null && payload.streams.any { it.mediaType == MediaType.VIDEO }) {
         return payload
       }
@@ -1542,54 +1742,69 @@ internal class PlatformExtractors(
     // Fallback via embed OpenGraph mirror for public reels/posts
     if (shortcode != null) {
       for (mirror in listOf("https://d.ddinstagram.com/p/$shortcode", "https://ddinstagram.com/p/$shortcode")) {
-        val payload = extractOpenGraphOrHtml(mirror, "Instagram")
-        if (payload != null && payload.streams.isNotEmpty()) return payload
+        val payload = extractOpenGraphOrHtml(mirror, "Instagram", allowMetadataOnly = true)
+        if (payload != null && (payload.streams.isNotEmpty() || !payload.thumbnailUrl.isNullOrBlank() || !payload.description.isNullOrBlank())) {
+          return payload
+        }
       }
     }
-    return extractOpenGraphOrHtml(clean, "Instagram")
+    return extractOpenGraphOrHtml("$clean/embed/captioned/", "Instagram", allowMetadataOnly = true)
+      ?: extractOpenGraphOrHtml(clean, "Instagram", allowMetadataOnly = true)
   }
 
   fun extractFacebook(url: String): PlatformExtractPayload? {
     val desktopUa =
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     return runCatching {
-      val req =
-        Request.Builder()
-          .url(url)
-          .header("User-Agent", desktopUa)
-          .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-          .header("Accept-Language", "en-US,en;q=0.9")
-          .header("Sec-Fetch-Mode", "navigate")
-          .get()
-          .build()
-      val html =
-        fastClient.newCall(req).execute().use { resp ->
-          if (!resp.isSuccessful) return@runCatching null
-          resp.body?.string().orEmpty()
+      val targets =
+        listOf(
+          url,
+          "https://www.facebook.com/plugins/video.php?href=${URLEncoder.encode(url, "UTF-8")}",
+        )
+      for (target in targets) {
+        val req =
+          Request.Builder()
+            .url(target)
+            .header("User-Agent", desktopUa)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Sec-Fetch-Mode", "navigate")
+            .get()
+            .build()
+        val html =
+          fastClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) "" else resp.body?.string().orEmpty()
+          }
+        if (html.isBlank()) continue
+        val streams = mutableListOf<StreamOption>()
+        val seen = mutableSetOf<String>()
+        fun addVid(raw: String, label: String, h: Int) {
+          val cleaned = raw.replace("\\u0026", "&").replace("\\/", "/").replace("&amp;", "&").trim()
+          if (cleaned.startsWith("http") && seen.add(cleaned)) {
+            streams.add(StreamOption("fb_${streams.size}", label, cleaned, mediaType = MediaType.VIDEO, mimeType = "video/mp4", height = h))
+          }
         }
-      val streams = mutableListOf<StreamOption>()
-      val seen = mutableSetOf<String>()
-      fun addVid(raw: String, label: String, h: Int) {
-        val cleaned = raw.replace("\\u0026", "&").replace("\\/", "/").replace("&amp;", "&").trim()
-        if (cleaned.startsWith("http") && seen.add(cleaned)) {
-          streams.add(StreamOption("fb_${streams.size}", label, cleaned, mediaType = MediaType.VIDEO, mimeType = "video/mp4", height = h))
+        val hdKeys = listOf("browser_native_hd_url", "playable_url_quality_hd", "hd_src_no_ratelimit", "hd_src")
+        val sdKeys = listOf("browser_native_sd_url", "playable_url", "sd_src_no_ratelimit", "sd_src")
+        hdKeys.forEach { k ->
+          Regex(""""$k"\s*:\s*"(https?:[^"]+)"""").find(html)?.groupValues?.get(1)?.let { addVid(it, "HD Video (MP4)", 1080) }
+        }
+        sdKeys.forEach { k ->
+          Regex(""""$k"\s*:\s*"(https?:[^"]+)"""").find(html)?.groupValues?.get(1)?.let { addVid(it, "Standard Video (MP4)", 720) }
+        }
+        val title = cleanEntityText(extractMeta(html, "og:title") ?: extractMeta(html, "twitter:title")) ?: "Facebook Video"
+        val desc = cleanEntityText(extractMeta(html, "og:description") ?: extractMeta(html, "twitter:description") ?: extractMeta(html, "description"))
+        val thumb = extractMeta(html, "og:image")?.replace("&amp;", "&")
+        if (streams.isNotEmpty() || thumb != null || !desc.isNullOrBlank()) {
+          return@runCatching PlatformExtractPayload(
+            title = title.take(120),
+            description = desc?.take(360),
+            thumbnailUrl = thumb,
+            streams = streams,
+          )
         }
       }
-      val hdKeys = listOf("browser_native_hd_url", "playable_url_quality_hd", "hd_src_no_ratelimit", "hd_src")
-      val sdKeys = listOf("browser_native_sd_url", "playable_url", "sd_src_no_ratelimit", "sd_src")
-      hdKeys.forEach { k ->
-        Regex(""""$k"\s*:\s*"(https?:[^"]+)"""").find(html)?.groupValues?.get(1)?.let { addVid(it, "HD Video (MP4)", 1080) }
-      }
-      sdKeys.forEach { k ->
-        Regex(""""$k"\s*:\s*"(https?:[^"]+)"""").find(html)?.groupValues?.get(1)?.let { addVid(it, "Standard Video (MP4)", 720) }
-      }
-      if (streams.isNotEmpty()) {
-        val title = extractMeta(html, "og:title") ?: "Facebook Video"
-        val thumb = extractMeta(html, "og:image")
-        PlatformExtractPayload(title = title.take(100), thumbnailUrl = thumb, streams = streams)
-      } else {
-        extractOpenGraphOrHtml(url, "Facebook")
-      }
+      extractOpenGraphOrHtml(url, "Facebook", allowMetadataOnly = true)
     }.getOrNull()
   }
 
@@ -1628,12 +1843,18 @@ internal class PlatformExtractors(
             streams.add(StreamOption("pin_img_${streams.size}", "Original Image", u, mediaType = MediaType.IMAGE, mimeType = "image/jpeg"))
           }
         }
-      if (streams.isNotEmpty()) {
-        val title = extractMeta(html, "og:title") ?: "Pinterest Pin"
-        val thumb = extractMeta(html, "og:image")
-        PlatformExtractPayload(title = title.take(100), thumbnailUrl = thumb, streams = streams)
+      val title = cleanEntityText(extractMeta(html, "og:title") ?: extractMeta(html, "twitter:title")) ?: "Pinterest Pin"
+      val desc = cleanEntityText(extractMeta(html, "og:description") ?: extractMeta(html, "twitter:description") ?: extractMeta(html, "description"))
+      val thumb = extractMeta(html, "og:image")?.replace("&amp;", "&")
+      if (streams.isNotEmpty() || thumb != null || !desc.isNullOrBlank()) {
+        PlatformExtractPayload(
+          title = title.take(120),
+          description = desc?.take(360),
+          thumbnailUrl = thumb ?: streams.firstOrNull { it.mediaType == MediaType.IMAGE }?.url,
+          streams = streams,
+        )
       } else {
-        extractOpenGraphOrHtml(url, "Pinterest")
+        extractOpenGraphOrHtml(url, "Pinterest", allowMetadataOnly = true)
       }
     }.getOrNull()
   }
@@ -1686,12 +1907,16 @@ internal class PlatformExtractors(
           )
         }
         if (streams.isEmpty()) return@runCatching null
+        val ogFallback = extractOpenGraphOrHtml(url, "Twitch", allowMetadataOnly = true)
         PlatformExtractPayload(
-          title = "Twitch Clip $slug",
+          title = ogFallback?.title ?: "Twitch Clip $slug",
+          uploader = ogFallback?.uploader,
+          description = ogFallback?.description ?: "Twitch clip ($slug)",
+          thumbnailUrl = ogFallback?.thumbnailUrl,
           streams = streams.sortedByDescending { it.height },
         )
       }
-    }.getOrNull() ?: extractOpenGraphOrHtml(url, "Twitch")
+    }.getOrNull() ?: extractOpenGraphOrHtml(url, "Twitch", allowMetadataOnly = true)
   }
 
   fun extractWeibo(url: String): PlatformExtractPayload? {
@@ -1711,9 +1936,13 @@ internal class PlatformExtractors(
           fastClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@runCatching null
             val data = JSONObject(resp.body?.string().orEmpty()).optJSONObject("data") ?: return@runCatching null
-            val title = data.optString("status_title").ifBlank { "Weibo $idMatch" }
+            val rawText = data.optString("text").replace(Regex("<[^>]+>"), " ").trim()
+            val title = data.optString("status_title").ifBlank { rawText.take(64).ifBlank { "Weibo $idMatch" } }
             val author = data.optJSONObject("user")?.optString("screen_name")?.takeIf { it.isNotBlank() }
             val streams = mutableListOf<StreamOption>()
+            var thumb =
+              data.optJSONObject("page_info")?.optJSONObject("page_pic")?.optString("url")
+                ?.takeIf { it.startsWith("http") }
 
             val mediaInfo = data.optJSONObject("page_info")?.optJSONObject("media_info")
             if (mediaInfo != null) {
@@ -1739,17 +1968,24 @@ internal class PlatformExtractors(
                 val pu = p.optJSONObject("large")?.optString("url")?.takeIf { it.startsWith("http") }
                   ?: p.optString("url").takeIf { it.startsWith("http") }
                   ?: continue
+                if (thumb == null) thumb = pu
                 streams.add(StreamOption("wb_img_$i", "Photo ${i + 1}", pu, mediaType = MediaType.IMAGE, mimeType = "image/jpeg", referer = "https://m.weibo.cn/"))
               }
             }
-            if (streams.isNotEmpty()) {
-              PlatformExtractPayload(title = title.take(80), uploader = author, streams = streams)
+            if (streams.isNotEmpty() || rawText.isNotBlank()) {
+              PlatformExtractPayload(
+                title = title.take(100),
+                uploader = author,
+                description = rawText.ifBlank { author?.let { "Weibo post by $it" } ?: "Weibo post" }.take(360),
+                thumbnailUrl = thumb,
+                streams = streams,
+              )
             } else null
           }
         }.getOrNull()
       if (payload != null) return payload
     }
-    return extractOpenGraphOrHtml(url, "Weibo")
+    return extractOpenGraphOrHtml(url, "Weibo", allowMetadataOnly = true)
   }
 
   fun extractTumblr(url: String): PlatformExtractPayload? {
@@ -1778,11 +2014,12 @@ internal class PlatformExtractors(
           }
         }
       if (streams.isEmpty()) {
-        return@runCatching extractOpenGraphOrHtml(url, "Tumblr")
+        return@runCatching extractOpenGraphOrHtml(url, "Tumblr", allowMetadataOnly = true)
       }
-      val title = extractMeta(html, "og:title") ?: "Tumblr Post"
-      val thumb = extractMeta(html, "og:image")
-      PlatformExtractPayload(title = title.take(100), thumbnailUrl = thumb, streams = streams)
+      val title = cleanEntityText(extractMeta(html, "og:title")) ?: "Tumblr Post"
+      val desc = cleanEntityText(extractMeta(html, "og:description") ?: extractMeta(html, "description"))
+      val thumb = extractMeta(html, "og:image")?.replace("&amp;", "&")
+      PlatformExtractPayload(title = title.take(100), description = desc?.take(360), thumbnailUrl = thumb, streams = streams)
     }.getOrNull()
   }
 
@@ -1795,27 +2032,32 @@ internal class PlatformExtractors(
         clean.replace("://www.threads.com/", "://www.threads.net/") + "/embed",
       ).distinct()
     for (target in candidates) {
-      val payload = extractOpenGraphOrHtml(target, "Threads")
+      val payload = extractOpenGraphOrHtml(target, "Threads", allowMetadataOnly = true)
       if (payload != null && payload.streams.any { it.mediaType == MediaType.VIDEO }) {
         return payload
       }
     }
     for (target in candidates) {
-      val payload = extractOpenGraphOrHtml(target, "Threads")
-      if (payload != null && payload.streams.isNotEmpty()) {
+      val payload = extractOpenGraphOrHtml(target, "Threads", allowMetadataOnly = true)
+      if (payload != null && (payload.streams.isNotEmpty() || !payload.thumbnailUrl.isNullOrBlank() || !payload.description.isNullOrBlank())) {
         return payload
       }
     }
     return null
   }
 
-  fun extractOpenGraphOrHtml(url: String, platform: String): PlatformExtractPayload? {
+  fun extractOpenGraphOrHtml(
+    url: String,
+    platform: String,
+    allowMetadataOnly: Boolean = false,
+  ): PlatformExtractPayload? {
     return runCatching {
       val req =
         Request.Builder()
           .url(url)
           .header("User-Agent", userAgent)
           .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+          .header("Accept-Language", "en-US,en;q=0.9")
           .get()
           .build()
       val html =
@@ -1838,10 +2080,30 @@ internal class PlatformExtractors(
         }
       }
 
+      val embedUser =
+        Regex("""class=["'][^"']*UsernameText[^"']*["'][^>]*>(.*?)<""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+          .find(html)?.groupValues?.get(1)?.let { cleanEntityText(it) }
+      val embedCaption =
+        Regex("""<div[^>]+class=["'][^"']*Caption[^"']*["'][^>]*>(.*?)</div>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+          .find(html)?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), " ")?.let { cleanEntityText(it) }
+
       val title =
-        extractMeta(html, "og:title")
-          ?: Regex("""<title[^>]*>(.*?)</title>""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)?.trim()
+        cleanEntityText(
+          extractMeta(html, "og:title")
+            ?: extractMeta(html, "twitter:title")
+            ?: Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+              .find(html)?.groupValues?.get(1)
+        )?.ifBlank { null }
+          ?: embedUser?.let { "$it on $platform" }
           ?: "$platform Media"
+
+      val rawDesc =
+        cleanEntityText(
+          extractMeta(html, "og:description")
+            ?: extractMeta(html, "twitter:description")
+            ?: extractMeta(html, "description")
+            ?: embedCaption
+        )
 
       // JSON embedded HD/SD video properties (Instagram, Facebook, Threads, TikTok, Pinterest)
       val jsonVideoKeys =
@@ -1879,7 +2141,23 @@ internal class PlatformExtractors(
         .findAll(html)
         .forEach { addCandidate(it.groupValues[1], "Embedded Audio", MediaType.AUDIO, "audio/mpeg") }
 
-      val ogImg = extractMeta(html, "og:image") ?: extractMeta(html, "twitter:image")
+      val videoPoster =
+        Regex("""<video[^>]+poster=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+          .find(html)?.groupValues?.get(1)
+      val imageSrcLink =
+        Regex("""<link[^>]+rel=["']image_src["'][^>]+href=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+          .find(html)?.groupValues?.get(1)
+
+      val ogImg =
+        (extractMeta(html, "og:image:secure_url")
+          ?: extractMeta(html, "og:image")
+          ?: extractMeta(html, "twitter:image:src")
+          ?: extractMeta(html, "twitter:image")
+          ?: videoPoster
+          ?: imageSrcLink)
+          ?.replace("&amp;", "&")
+          ?.takeIf { it.startsWith("http") }
+
       if (ogImg != null) {
         addCandidate(ogImg, "Image / Cover", MediaType.IMAGE, "image/jpeg")
       }
@@ -1889,13 +2167,30 @@ internal class PlatformExtractors(
         ?.get(1)
         ?.let { addCandidate(it, "Original Photo", MediaType.IMAGE, "image/jpeg") }
 
-      if (streams.isEmpty()) return@runCatching null
+      if (streams.isEmpty() && !allowMetadataOnly) return@runCatching null
       PlatformExtractPayload(
-        title = title.take(100),
+        title = title.take(140),
+        uploader = embedUser,
+        description = rawDesc?.take(360),
         thumbnailUrl = ogImg,
         streams = streams,
       )
     }.getOrNull()
+  }
+
+  private fun cleanEntityText(raw: String?): String? {
+    val t =
+      raw
+        ?.replace("&amp;", "&")
+        ?.replace("&quot;", "\"")
+        ?.replace("&#39;", "'")
+        ?.replace("&apos;", "'")
+        ?.replace("&lt;", "<")
+        ?.replace("&gt;", ">")
+        ?.replace("&nbsp;", " ")
+        ?.replace(Regex("""\s+"""), " ")
+        ?.trim()
+    return t?.takeIf { it.isNotBlank() }
   }
 
   private fun extractMeta(html: String, prop: String): String? {

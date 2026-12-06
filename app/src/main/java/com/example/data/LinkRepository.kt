@@ -11,6 +11,7 @@ import com.example.data.model.SavedLinkEntity
 import com.example.data.model.UrlNormalizer
 import com.example.data.network.LinkHealthCheckResult
 import com.example.data.network.LinkMetadataFetcher
+import com.example.data.network.VideoFrameThumbnailHelper
 import kotlinx.coroutines.flow.Flow
 
 sealed interface SaveLinkOutcome {
@@ -99,12 +100,16 @@ class LinkRepository(
   suspend fun refreshMetadata(link: SavedLinkEntity): SavedLinkEntity {
     val preview = metadataFetcher.fetchPreview(link.url)
     val now = System.currentTimeMillis()
+    val newThumb = preview.thumbnailUrl ?: link.thumbnailUrl
+    if (preview.thumbnailUrl != null && preview.thumbnailUrl != link.thumbnailUrl) {
+      VideoFrameThumbnailHelper.deleteManagedThumbIfLocal(link.thumbnailUrl)
+    }
     val updated =
       link.copy(
         title = if (preview.metadataAvailable && preview.title.isNotBlank()) preview.title else link.title,
         description =
           if (preview.metadataAvailable && preview.description.isNotBlank()) preview.description else link.description,
-        thumbnailUrl = preview.thumbnailUrl ?: link.thumbnailUrl,
+        thumbnailUrl = newThumb,
         faviconUrl = preview.faviconUrl ?: link.faviconUrl,
         domain = preview.domain,
         platformName = preview.platformName,
@@ -157,9 +162,16 @@ class LinkRepository(
   suspend fun setLifecycleStatus(id: Long, status: LinkLifecycleStatus) =
     dao.setLifecycleStatus(id, status.name)
 
-  suspend fun deletePermanently(id: Long) = dao.deleteById(id)
+  suspend fun deletePermanently(id: Long) {
+    val existing = dao.getById(id)
+    VideoFrameThumbnailHelper.deleteManagedThumbIfLocal(existing?.thumbnailUrl)
+    dao.deleteById(id)
+  }
 
-  suspend fun emptyTrash() = dao.emptyTrash()
+  suspend fun emptyTrash() {
+    dao.getTrashed().forEach { VideoFrameThumbnailHelper.deleteManagedThumbIfLocal(it.thumbnailUrl) }
+    dao.emptyTrash()
+  }
 
   suspend fun markOpened(id: Long) = dao.markOpened(id)
 
@@ -206,7 +218,10 @@ class LinkRepository(
     }
   }
 
-  suspend fun bulkDeletePermanently(ids: List<Long>) = dao.deleteByIds(ids)
+  suspend fun bulkDeletePermanently(ids: List<Long>) {
+    ids.forEach { id -> VideoFrameThumbnailHelper.deleteManagedThumbIfLocal(dao.getById(id)?.thumbnailUrl) }
+    dao.deleteByIds(ids)
+  }
 
   // Collections & Nested Collections
   suspend fun createCollection(name: String, parentId: Long?): Long {

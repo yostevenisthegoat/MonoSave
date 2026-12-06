@@ -857,6 +857,11 @@ fun SavedLinkCard(
           modifier = Modifier.size(width = 96.dp, height = 72.dp).clip(RoundedCornerShape(14.dp)).background(MonoCardElevated),
           contentAlignment = Alignment.Center,
         ) {
+          Text(
+            text = link.platformName.take(2).uppercase(),
+            style = MaterialTheme.typography.titleMedium,
+            color = MonoMuted,
+          )
           if (!link.thumbnailUrl.isNullOrBlank()) {
             Image(
               painter = rememberAsyncImagePainter(link.thumbnailUrl),
@@ -864,12 +869,6 @@ fun SavedLinkCard(
               contentScale = ContentScale.Crop,
               colorFilter = grayscale,
               modifier = Modifier.fillMaxSize(),
-            )
-          } else {
-            Text(
-              text = link.platformName.take(2).uppercase(),
-              style = MaterialTheme.typography.titleMedium,
-              color = MonoMuted,
             )
           }
         }

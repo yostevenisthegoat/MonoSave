@@ -29,6 +29,9 @@ interface SavedLinkDao {
   @Query("SELECT * FROM saved_links WHERE lifecycleStatus = 'ACTIVE'")
   suspend fun getAllActive(): List<SavedLinkEntity>
 
+  @Query("SELECT * FROM saved_links WHERE lifecycleStatus = 'TRASHED'")
+  suspend fun getTrashed(): List<SavedLinkEntity>
+
   @Query("SELECT COALESCE(MAX(manualOrder), 0) FROM saved_links")
   suspend fun getMaxManualOrder(): Int
 
