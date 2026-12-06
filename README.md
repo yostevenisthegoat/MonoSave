@@ -6,6 +6,27 @@ An all-in-one Android **Video & Audio Downloader** and **Universal Link Saver** 
 
 ---
 
+## 📸 Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="public/assets/aistudio/b40c8806-2012-457f-9e01-478504bac4f1_d7da7e94.png" alt="MonoSave Video Downloader Showcase" width="260" /><br />
+      <sub><b>Video &amp; Audio Downloader</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="public/assets/aistudio/e861040e-1bd8-4587-bceb-940b1dc8bb94_c571e639.png" alt="MonoSave Universal Link Saver Showcase" width="260" /><br />
+      <sub><b>Universal Link Saver</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="public/assets/aistudio/17942012-2cfa-4626-b15c-ec40cca74f21_a551f37a.png" alt="MonoSave Tools Showcase" width="260" /><br />
+      <sub><b>MonoSave Tools &amp; More</b></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 🌟 Hero Features
 
 - **Dual-Engine Media & Link Hub**: Download videos and audio tracks offline *or* save, preview, and organize web links from any app in one unified workspace.
@@ -37,7 +58,7 @@ An all-in-one Android **Video & Audio Downloader** and **Universal Link Saver** 
 
 ### 🔖 Universal Link Saver
 - **Quick Save & Android Share Target**: Paste links directly or share URLs from any Android app via `ACTION_SEND`.
-- **Automatic Link Preview**: Fetches website **title**, **description**, **thumbnail**, and **favicon** automatically, with graceful handling when metadata is unavailable.
+- **Automatic Link Preview**: Fetches website **title**, **description**, **thumbnail**, and **favicon** across YouTube, social apps, and web pages—automatically capturing a random frame from the video when a dedicated thumbnail image isn't available.
 - **Custom Titles, Descriptions & Personal Notes**: Rename saved links, edit descriptions, and attach personal notes.
 - **Smart Views & Reading Workflow**:
   - **Favorites**, **Recently Saved**, and **Recently Opened** (tracks open counts and timestamps).
